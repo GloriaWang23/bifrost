@@ -1615,7 +1615,11 @@ jobs:
         uses: step-security/harden-runner@fe104658747b27e96e4f7e80cd0a94068e53901d # v2.16.1
         with:
           egress-policy: block
+          # 172.28.0.16:5432 is the pinned postgres IP from tests/docker-compose.yml.
+          # Connections to the published localhost:5432 port leave as that address
+          # after Docker forwards them; the pgvector tests fail when it is blocked.
           allowed-endpoints: >
+            172.28.0.16:5432
             _grpc_config.cluster.qdrant.io:443
             _grpc_config.localhost:443
             api.cerebras.ai:443
