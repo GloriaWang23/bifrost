@@ -2555,6 +2555,7 @@
             "item": "Helm",
             "icon": "box",
             "pages": [
+              "changelogs/helm-v2.1.51",
               "changelogs/helm-v2.1.50",
               "changelogs/helm-v2.1.49",
               "changelogs/helm-v2.1.48",
