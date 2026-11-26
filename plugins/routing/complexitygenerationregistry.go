@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -76,8 +77,10 @@ type complexityGenerationRegistry struct {
 	nodeID      string
 	generations generationLister
 
-	mu      sync.Mutex
-	current string
+	mu sync.Mutex
+	// current is every generation this node served at its last heartbeat: one per classifier with
+	// distinct settings, so several when several routers classify differently.
+	current []string
 	// targets are namespaces this node claimed ahead of activating them: a
 	// warm in progress. A claim made once would expire under a warm slower than
 	// complexityGenerationExpiry, so each heartbeat restates these until the
@@ -146,7 +149,9 @@ func (r *complexityGenerationRegistry) Run(ctx context.Context) {
 	}
 }
 
-// heartbeatOnce records the generation this node is using now.
+// heartbeatOnce records every generation this node is using now, and the ones it is building.
+// Each served generation is claimed, not only one: a claim that is not restated expires, and a
+// peer's sweep would then delete a generation one of this node's routers still serves.
 func (r *complexityGenerationRegistry) heartbeatOnce(ctx context.Context) {
 	generations, err := r.generations.ListComplexityGenerations(ctx)
 	if err != nil {
@@ -154,22 +159,19 @@ func (r *complexityGenerationRegistry) heartbeatOnce(ctx context.Context) {
 		// dropping the claim would invite a sweep to collect it.
 		return
 	}
-	var active string
+	var active []string
 	for _, generation := range generations {
 		if generation.Active {
-			active = generation.Namespace
-			break
+			active = append(active, generation.Namespace)
 		}
 	}
 
 	r.mu.Lock()
 	r.current = active
-	held := make([]string, 0, len(r.targets)+1)
-	if active != "" {
-		held = append(held, active)
-	}
+	held := make([]string, 0, len(active)+len(r.targets))
+	held = append(held, active...)
 	for namespace := range r.targets {
-		if namespace != active {
+		if !slices.Contains(active, namespace) {
 			held = append(held, namespace)
 		}
 	}
@@ -215,11 +217,11 @@ func (r *complexityGenerationRegistry) sweepOnce(ctx context.Context) {
 		for _, claim := range claims {
 			inUse[claim.Namespace] = struct{}{}
 		}
-		// This node's own generation may not have reached the row yet on a first
-		// pass, so it is protected directly as well as by its claim.
+		// This node's own generations may not have reached the row yet on a first
+		// pass, so they are protected directly as well as by their claims.
 		r.mu.Lock()
-		if r.current != "" {
-			inUse[r.current] = struct{}{}
+		for _, namespace := range r.current {
+			inUse[namespace] = struct{}{}
 		}
 		for namespace := range r.targets {
 			inUse[namespace] = struct{}{}

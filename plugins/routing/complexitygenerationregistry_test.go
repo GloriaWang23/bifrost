@@ -15,13 +15,29 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeGenerations stands in for the classifier's view of the vector store.
+// fakeGenerations stands in for the classifiers' view of the vector store. active is the
+// generation a classifier serves; served lists more, as when several routers classify with
+// different settings.
 type fakeGenerations struct {
 	mu      sync.Mutex
 	names   []string
 	active  string
+	served  []string
 	deleted []string
 	listErr error
+}
+
+// isServed reports whether a classifier serves the named generation.
+func (f *fakeGenerations) isServed(name string) bool {
+	if name == f.active {
+		return true
+	}
+	for _, served := range f.served {
+		if served == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeGenerations) ListComplexityGenerations(context.Context) ([]complexity.GenerationInfo, error) {
@@ -32,7 +48,7 @@ func (f *fakeGenerations) ListComplexityGenerations(context.Context) ([]complexi
 	}
 	out := make([]complexity.GenerationInfo, 0, len(f.names))
 	for _, name := range f.names {
-		out = append(out, complexity.GenerationInfo{Namespace: name, Active: name == f.active})
+		out = append(out, complexity.GenerationInfo{Namespace: name, Active: f.isServed(name)})
 	}
 	return out, nil
 }
@@ -175,6 +191,46 @@ func TestHeartbeatRecordsThisNodesGeneration(t *testing.T) {
 	require.Contains(t, claims, key)
 	assert.Equal(t, "ns-active", claims[key].Namespace)
 	assert.Positive(t, claims[key].SeenAt)
+}
+
+// TestHeartbeatRecordsEveryGenerationThisNodeServes covers a node whose routers classify with
+// different settings: each generation they serve is claimed, and a retired one is not.
+func TestHeartbeatRecordsEveryGenerationThisNodeServes(t *testing.T) {
+	backing := newStubDimensionConfigStore()
+	generations := &fakeGenerations{
+		names:  []string{"ns-router-a", "ns-router-b", "ns-retired"},
+		active: "ns-router-a",
+		served: []string{"ns-router-b"},
+	}
+	registry := newTestRegistry(t, backing, "node-a", generations)
+
+	registry.heartbeatOnce(context.Background())
+
+	var claims map[string]complexityGenerationClaim
+	require.NoError(t, json.Unmarshal([]byte(backing.rows[tables.ConfigComplexitySemanticGenerationsKey]), &claims))
+	assert.Contains(t, claims, complexityGenerationClaimKey("node-a", "ns-router-a"))
+	assert.Contains(t, claims, complexityGenerationClaimKey("node-a", "ns-router-b"))
+	assert.NotContains(t, claims, complexityGenerationClaimKey("node-a", "ns-retired"))
+}
+
+// TestSweepSparesEveryGenerationAPeerServes covers two nodes on one shared store: the sweeping
+// node serves none of the generations its peer's routers serve, and deletes only the one nobody
+// serves.
+func TestSweepSparesEveryGenerationAPeerServes(t *testing.T) {
+	backing := newStubDimensionConfigStore()
+	shared := []string{"ns-router-a", "ns-router-b", "ns-retired", "ns-new"}
+
+	peer := &fakeGenerations{names: append([]string(nil), shared...), active: "ns-router-a", served: []string{"ns-router-b"}}
+	newTestRegistry(t, backing, "node-peer", peer).heartbeatOnce(context.Background())
+
+	sweeping := &fakeGenerations{names: append([]string(nil), shared...), active: "ns-new"}
+	registry := newTestRegistry(t, backing, "node-sweeping", sweeping)
+	registry.heartbeatOnce(context.Background())
+	registry.sweepOnce(context.Background())
+	registry.sweepOnce(context.Background())
+
+	assert.Equal(t, []string{"ns-retired"}, sweeping.deletedNamespaces(),
+		"every generation the peer serves stays; only the one nobody serves is reclaimed")
 }
 
 // TestRegistryNilWithoutDependencies documents deployments with no config
