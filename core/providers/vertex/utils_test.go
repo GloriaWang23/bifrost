@@ -18,6 +18,7 @@ import (
 
 	"github.com/maximhq/bifrost/core/providers/anthropic"
 	"github.com/maximhq/bifrost/core/providers/gemini"
+	"github.com/maximhq/bifrost/core/providers/openai"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/tidwall/gjson"
@@ -116,6 +117,23 @@ func BenchmarkVertexChatCompletionCommonCase(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		if _, err := provider.ChatCompletion(ctx, key, request); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkVertexResponsesCommonCase(b *testing.B) {
+	provider, key := vertexOpenAIEndpointTestProvider(b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3}}`)
+	}))
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	request := &schemas.BifrostResponsesRequest{Provider: schemas.Vertex, Model: "gemini-2.5-flash", Input: []schemas.ResponsesMessage{{Role: new(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: new("hi")}}}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := provider.Responses(ctx, key, request); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -231,6 +249,301 @@ func TestVertexEndpointResponsesAndStreaming(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestVertexOpenAIPublisherResponses pins GPT-6 on Vertex to the openai publisher's native
+// Responses endpoint, the only surface Vertex serves them on (chat/completions answers 404).
+// gpt-oss stays on the openapi MaaS endpoint.
+func TestVertexOpenAIPublisherResponses(t *testing.T) {
+	const completed = `{"type":"response.completed","sequence_number":3,"response":{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-6.2-sol","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Hi!","annotations":[]}]}],"usage":{"extra_properties":{"google":{"traffic_type":"ON_DEMAND"}},"input_tokens":7,"input_tokens_details":{"cached_tokens":0},"output_tokens":11,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":18}}}`
+	for _, tc := range []struct {
+		name, model, region, wantHost, wantPath, wantModel string
+		stream                                             bool
+	}{
+		{"global", "gpt-6.2-sol", "global", "aiplatform.googleapis.com", "/v1/projects/project-123/locations/global/publishers/openai/v1/responses", "gpt-6.2-sol", false},
+		{"global stream", "gpt-6.2-sol", "global", "aiplatform.googleapis.com", "/v1/projects/project-123/locations/global/publishers/openai/v1/responses", "gpt-6.2-sol", true},
+		{"openai prefix is sent as given", "openai/gpt-6.2-astra", "global", "aiplatform.googleapis.com", "/v1/projects/project-123/locations/global/publishers/openai/v1/responses", "openai/gpt-6.2-astra", false},
+		{"regional key", "gpt-6.2-sol", "us-west1", "us-west1-aiplatform.googleapis.com", "/v1/projects/project-123/locations/us-west1/publishers/openai/v1/responses", "gpt-6.2-sol", true},
+		{"gpt-oss stays on openapi", "openai/gpt-oss-120b-maas", "global", "aiplatform.googleapis.com", "/v1beta1/projects/project-123/locations/global/endpoints/openapi/chat/completions", "openai/gpt-oss-120b-maas", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type sent struct{ host, path, auth, body string }
+			received := make(chan sent, 1)
+			provider, key := vertexOpenAIEndpointTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, _ := io.ReadAll(r.Body)
+				received <- sent{r.Host, r.URL.RequestURI(), r.Header.Get("Authorization"), string(data)}
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-oss-120b-maas","choices":[{"index":0,"message":{"role":"assistant","content":"Hi!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":11,"total_tokens":18}}`)
+				case tc.stream:
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"gpt-6.2-sol\",\"output\":[]}}\n\n")
+					_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hi!\"}\n\n")
+					_, _ = io.WriteString(w, "event: response.completed\ndata: "+completed+"\n\n")
+				default:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, gjson.Get(completed, "response").Raw)
+				}
+			}))
+			key.VertexKeyConfig.Region = *schemas.NewSecretVar(tc.region)
+			ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+			request := &schemas.BifrostResponsesRequest{
+				Provider: schemas.Vertex, Model: tc.model,
+				Input:  []schemas.ResponsesMessage{{Role: new(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: new("hi")}}},
+				Params: &schemas.ResponsesParameters{Temperature: new(0.7)},
+			}
+
+			var text string
+			var totalTokens int
+			if tc.stream {
+				noHooks := func(_ *schemas.BifrostContext, result *schemas.BifrostResponse, err *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
+					return result, err
+				}
+				stream, bifrostErr := provider.ResponsesStream(ctx, noHooks, nil, key, request)
+				if bifrostErr != nil {
+					t.Fatalf("ResponsesStream: %s", bifrostErr.GetErrorString())
+				}
+				timer := time.NewTimer(5 * time.Second)
+				defer timer.Stop()
+			loop:
+				for {
+					select {
+					case chunk, ok := <-stream:
+						if !ok {
+							break loop
+						}
+						if chunk.BifrostError != nil {
+							t.Fatalf("stream error: %s", chunk.BifrostError.GetErrorString())
+						}
+						event := chunk.BifrostResponsesStreamResponse
+						if event == nil {
+							t.Fatalf("expected Responses events, got %+v", chunk)
+						}
+						if event.Type == schemas.ResponsesStreamResponseTypeOutputTextDelta && event.Delta != nil {
+							text += *event.Delta
+						}
+						if event.Response != nil && event.Response.Usage != nil {
+							totalTokens = event.Response.Usage.TotalTokens
+						}
+					case <-timer.C:
+						t.Fatal("stream did not finish")
+					}
+				}
+			} else {
+				response, bifrostErr := provider.Responses(ctx, key, request)
+				if bifrostErr != nil {
+					t.Fatalf("Responses: %s", bifrostErr.GetErrorString())
+				}
+				if len(response.Output) > 0 && response.Output[0].Content != nil && len(response.Output[0].Content.ContentBlocks) > 0 && response.Output[0].Content.ContentBlocks[0].Text != nil {
+					text = *response.Output[0].Content.ContentBlocks[0].Text
+				}
+				if response.Usage != nil {
+					totalTokens = response.Usage.TotalTokens
+				}
+			}
+
+			call := <-received
+			if call.host != tc.wantHost || call.path != tc.wantPath || call.auth != "Bearer test-token" {
+				t.Fatalf("upstream = %s%s (%s), want %s%s with OAuth", call.host, call.path, call.auth, tc.wantHost, tc.wantPath)
+			}
+			if got := gjson.Get(call.body, "model").String(); got != tc.wantModel {
+				t.Fatalf("body model = %q, want %q: %s", got, tc.wantModel, call.body)
+			}
+			if text != "Hi!" || totalTokens != 18 {
+				t.Fatalf("text=%q total_tokens=%d, want Hi! and 18", text, totalTokens)
+			}
+			if strings.HasSuffix(tc.wantPath, "/responses") {
+				if !gjson.Get(call.body, "input").Exists() || gjson.Get(call.body, "messages").Exists() {
+					t.Fatalf("expected a native Responses body, got %s", call.body)
+				}
+				if gjson.Get(call.body, "temperature").Exists() {
+					t.Fatalf("temperature must be dropped for a GPT-6 reasoning model: %s", call.body)
+				}
+				if gjson.Get(call.body, "stream").Bool() != tc.stream {
+					t.Fatalf("stream flag = %v, want %v: %s", gjson.Get(call.body, "stream").Bool(), tc.stream, call.body)
+				}
+			}
+		})
+	}
+}
+
+// TestVertexOpenAIPublisherDeferredTools pins that Vertex GPT-6 never gets a hosted
+// tool_search: Vertex rejects hosted tools, so deferred tools are left to the gateway's
+// own search and go upstream as plain function tools.
+func TestVertexOpenAIPublisherDeferredTools(t *testing.T) {
+	if openai.SupportsToolSearch(schemas.Vertex, "gpt-6.2-sol") {
+		t.Fatal("Vertex must not report native tool search, or the gateway search is skipped")
+	}
+	received := make(chan string, 1)
+	provider, key := vertexOpenAIEndpointTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		received <- string(data)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-6.2-sol","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+	}))
+	key.VertexKeyConfig.Region = *schemas.NewSecretVar("global")
+	params := &schemas.ToolFunctionParameters{Type: "object"}
+	tools := []schemas.ResponsesTool{
+		{Type: schemas.ResponsesToolTypeFunction, Name: new("get_weather"), DeferLoading: new(true), ResponsesToolFunction: &schemas.ResponsesToolFunction{Parameters: params}},
+		{Type: schemas.ResponsesToolTypeFunction, Name: new("get_time"), ResponsesToolFunction: &schemas.ResponsesToolFunction{Parameters: params}},
+	}
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	if _, bifrostErr := provider.Responses(ctx, key, &schemas.BifrostResponsesRequest{
+		Provider: schemas.Vertex, Model: "gpt-6.2-sol",
+		Input:  []schemas.ResponsesMessage{{Role: new(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: new("hi")}}},
+		Params: &schemas.ResponsesParameters{Tools: tools},
+	}); bifrostErr != nil {
+		t.Fatalf("Responses: %s", bifrostErr.GetErrorString())
+	}
+	body := <-received
+	for _, tool := range gjson.Get(body, "tools").Array() {
+		if tool.Get("type").String() != "function" || tool.Get("defer_loading").Exists() {
+			t.Fatalf("expected plain function tools only, got %s", gjson.Get(body, "tools").Raw)
+		}
+	}
+	if n := len(gjson.Get(body, "tools").Array()); n != 2 {
+		t.Fatalf("expected the 2 function tools, got %d: %s", n, gjson.Get(body, "tools").Raw)
+	}
+}
+
+// TestVertexOpenAIPublisherDropsHostedTools pins that hosted tools, which Vertex rejects, never
+// reach the openai publisher: they are left out, a tool_choice naming one is cleared, and the
+// response lists what was dropped.
+func TestVertexOpenAIPublisherDropsHostedTools(t *testing.T) {
+	received := make(chan string, 1)
+	provider, key := vertexOpenAIEndpointTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		received <- string(data)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-6.2-sol","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`)
+	}))
+	key.VertexKeyConfig.Region = *schemas.NewSecretVar("global")
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	response, bifrostErr := provider.Responses(ctx, key, &schemas.BifrostResponsesRequest{
+		Provider: schemas.Vertex, Model: "gpt-6.2-sol",
+		Input: []schemas.ResponsesMessage{{Role: new(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: new("hi")}}},
+		Params: &schemas.ResponsesParameters{
+			Tools: []schemas.ResponsesTool{
+				{Type: schemas.ResponsesToolTypeWebSearch},
+				{Type: schemas.ResponsesToolTypeMCP},
+				{Type: schemas.ResponsesToolTypeFunction, Name: new("get_weather"), ResponsesToolFunction: &schemas.ResponsesToolFunction{Parameters: &schemas.ToolFunctionParameters{Type: "object"}}},
+			},
+			ToolChoice: &schemas.ResponsesToolChoice{ResponsesToolChoiceStruct: &schemas.ResponsesToolChoiceStruct{Type: schemas.ResponsesToolChoiceTypeWebSearchPreview}},
+		},
+	})
+	if bifrostErr != nil {
+		t.Fatalf("Responses: %s", bifrostErr.GetErrorString())
+	}
+	body := <-received
+	if tools := gjson.Get(body, "tools").Array(); len(tools) != 1 || tools[0].Get("type").String() != "function" {
+		t.Fatalf("expected only the function tool upstream, got %s", gjson.Get(body, "tools").Raw)
+	}
+	if gjson.Get(body, "tool_choice").Exists() {
+		t.Fatalf("a tool_choice naming a dropped tool must be cleared: %s", body)
+	}
+	if got := response.ExtraFields.DroppedUnsupportedTools; !reflect.DeepEqual(got, []string{"web_search", "mcp"}) {
+		t.Fatalf("dropped_unsupported_tools = %v, want [web_search mcp]", got)
+	}
+}
+
+var _ schemas.ResponsesLifecycleProvider = (*VertexProvider)(nil)
+
+// TestVertexOpenAIPublisherResponsesLifecycle pins retrieve, delete and compact to the
+// openai publisher's stored Responses API, and the verbs Vertex does not serve to
+// unsupported_operation.
+func TestVertexOpenAIPublisherResponsesLifecycle(t *testing.T) {
+	const base = "/v1/projects/project-123/locations/global/publishers/openai/v1/responses"
+	type sent struct{ method, path, auth, body string }
+	received := make(chan sent, 1)
+	provider, key := vertexOpenAIEndpointTestProvider(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		received <- sent{r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), string(data)}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/compact"):
+			_, _ = io.WriteString(w, `{"id":"resp_c","object":"response.compaction","created_at":1,"model":"gpt-6.2-sol","output":[{"id":"msg_1","type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"usage":{"input_tokens":3,"output_tokens":0,"total_tokens":3}}`)
+		case r.Method == http.MethodDelete:
+			_, _ = io.WriteString(w, `{"id":"resp_1","object":"response.deleted","deleted":true}`)
+		case strings.HasSuffix(r.URL.Path, "/resp_missing"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"message":"Response with id 'resp_missing' not found.","type":"invalid_request_error","param":null,"code":null}}`)
+		default:
+			_, _ = io.WriteString(w, `{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-6.2-sol","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"pong","annotations":[]}]}],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}`)
+		}
+	}))
+	key.VertexKeyConfig.Region = *schemas.NewSecretVar("global")
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	expectCall := func(t *testing.T, method, path string) sent {
+		t.Helper()
+		call := <-received
+		if call.method != method || call.path != path || call.auth != "Bearer test-token" {
+			t.Fatalf("upstream = %s %s (%s), want %s %s with OAuth", call.method, call.path, call.auth, method, path)
+		}
+		return call
+	}
+
+	t.Run("retrieve sends no query", func(t *testing.T) {
+		response, bifrostErr := provider.ResponsesRetrieve(ctx, key, &schemas.BifrostResponsesRetrieveRequest{
+			Provider: schemas.Vertex, ResponseID: "resp_1", Include: []string{"reasoning.encrypted_content"}, StartingAfter: new(2),
+		})
+		if bifrostErr != nil {
+			t.Fatalf("ResponsesRetrieve: %s", bifrostErr.GetErrorString())
+		}
+		expectCall(t, http.MethodGet, base+"/resp_1")
+		if response.ID == nil || *response.ID != "resp_1" || response.Usage == nil || response.Usage.TotalTokens != 5 {
+			t.Fatalf("unexpected retrieved response: %+v", response)
+		}
+	})
+	t.Run("retrieve not found is a 404", func(t *testing.T) {
+		_, bifrostErr := provider.ResponsesRetrieve(ctx, key, &schemas.BifrostResponsesRetrieveRequest{Provider: schemas.Vertex, ResponseID: "resp_missing"})
+		expectCall(t, http.MethodGet, base+"/resp_missing")
+		if bifrostErr == nil || bifrostErr.StatusCode == nil || *bifrostErr.StatusCode != http.StatusNotFound || !strings.Contains(bifrostErr.GetErrorString(), "not found") {
+			t.Fatalf("expected the upstream 404, got %+v", bifrostErr)
+		}
+	})
+	t.Run("delete", func(t *testing.T) {
+		response, bifrostErr := provider.ResponsesDelete(ctx, key, &schemas.BifrostResponsesDeleteRequest{Provider: schemas.Vertex, ResponseID: "resp_1"})
+		if bifrostErr != nil {
+			t.Fatalf("ResponsesDelete: %s", bifrostErr.GetErrorString())
+		}
+		expectCall(t, http.MethodDelete, base+"/resp_1")
+		if response.ID != "resp_1" || !response.Deleted {
+			t.Fatalf("unexpected delete response: %+v", response)
+		}
+	})
+	t.Run("compact", func(t *testing.T) {
+		response, bifrostErr := provider.Compaction(ctx, key, &schemas.BifrostCompactionRequest{
+			Provider: schemas.Vertex, Model: "gpt-6.2-sol",
+			Input: []schemas.ResponsesMessage{{Role: new(schemas.ResponsesInputMessageRoleUser), Content: &schemas.ResponsesMessageContent{ContentStr: new("hi")}}},
+		})
+		if bifrostErr != nil {
+			t.Fatalf("Compaction: %s", bifrostErr.GetErrorString())
+		}
+		call := expectCall(t, http.MethodPost, base+"/compact")
+		if got := gjson.Get(call.body, "model").String(); got != "gpt-6.2-sol" || !gjson.Get(call.body, "input").IsArray() {
+			t.Fatalf("unexpected compact body: %s", call.body)
+		}
+		if response.Object != "response.compaction" || len(response.Output) != 1 || response.Usage == nil || response.Usage.TotalTokens != 3 {
+			t.Fatalf("unexpected compaction response: %+v", response)
+		}
+	})
+	t.Run("unsupported verbs make no upstream call", func(t *testing.T) {
+		_, compactErr := provider.Compaction(ctx, key, &schemas.BifrostCompactionRequest{Provider: schemas.Vertex, Model: "gemini-2.5-flash"})
+		_, streamErr := provider.ResponsesRetrieveStream(ctx, nil, nil, key, &schemas.BifrostResponsesRetrieveRequest{ResponseID: "resp_1"})
+		_, cancelErr := provider.ResponsesCancel(ctx, key, &schemas.BifrostResponsesCancelRequest{ResponseID: "resp_1"})
+		_, itemsErr := provider.ResponsesInputItems(ctx, key, &schemas.BifrostResponsesInputItemsRequest{ResponseID: "resp_1"})
+		for name, err := range map[string]*schemas.BifrostError{"gemini compaction": compactErr, "retrieve stream": streamErr, "cancel": cancelErr, "input items": itemsErr} {
+			if err == nil || err.Error == nil || err.Error.Code == nil || *err.Error.Code != "unsupported_operation" {
+				t.Fatalf("%s: expected unsupported_operation, got %+v", name, err)
+			}
+		}
+		select {
+		case call := <-received:
+			t.Fatalf("unexpected upstream call %+v", call)
+		default:
+		}
+	})
 }
 
 func TestVertexEndpointURL(t *testing.T) {
