@@ -1,5 +1,16 @@
 import { describe, expect, test } from "vitest";
-import { addTargetTo, removeTargetAt, TierTargetFormData, TierTargetsUpdate, updateTargetAt } from "./tierTargets";
+import { ModelRouterTarget } from "@/lib/types/complexityRouter";
+import {
+	addTargetTo,
+	distinctModelCount,
+	heaviestTarget,
+	removeTargetAt,
+	targetsByTier,
+	targetShare,
+	TierTargetFormData,
+	TierTargetsUpdate,
+	updateTargetAt,
+} from "./tierTargets";
 
 const target = (overrides: Partial<TierTargetFormData> = {}): TierTargetFormData => ({
 	tier: "SIMPLE",
@@ -173,5 +184,55 @@ describe("editing a target", () => {
 		const start = [target({ model: "a" }), target({ model: "b" }), target({ model: "c" })];
 		const result = apply(start, [removeTargetAt(0), updateTargetAt(0, { weight: 0.4 })]);
 		expect(result).toEqual([target({ model: "b", weight: 0.4 }), target({ model: "c" })]);
+	});
+});
+
+describe("summarizing a router's targets for the routers list", () => {
+	const routed = (tier: ModelRouterTarget["tier"], provider: string, model: string, weight: number): ModelRouterTarget => ({
+		tier,
+		provider,
+		model,
+		weight,
+	});
+
+	test("the heaviest target is the one with the highest weight, the first of equal ones", () => {
+		const first = routed(undefined, "openai", "gpt-4o", 0.5);
+		const second = routed(undefined, "anthropic", "claude-sonnet-4", 0.5);
+		expect(heaviestTarget([first, second])).toBe(first);
+		expect(heaviestTarget([routed(undefined, "openai", "gpt-4o-mini", 0.2), second])).toBe(second);
+		expect(heaviestTarget([])).toBeUndefined();
+	});
+
+	test("targets are grouped by tier in tier order, heaviest first, leaving out targets without a tier", () => {
+		const byTier = targetsByTier([
+			routed("MEDIUM", "openai", "gpt-4o", 0.3),
+			routed("SIMPLE", "openai", "gpt-4o-mini", 1),
+			routed("MEDIUM", "anthropic", "claude-sonnet-4", 0.7),
+			routed(undefined, "openai", "gpt-4o", 1),
+		]);
+		expect(Object.keys(byTier)).toEqual(["SIMPLE", "MEDIUM", "COMPLEX"]);
+		expect(byTier.SIMPLE.map((target) => target.model)).toEqual(["gpt-4o-mini"]);
+		expect(byTier.MEDIUM.map((target) => target.model)).toEqual(["claude-sonnet-4", "gpt-4o"]);
+		expect(byTier.COMPLEX).toEqual([]);
+	});
+
+	test("a target's share is its part of the weight it is chosen among", () => {
+		const heavy = routed("MEDIUM", "anthropic", "claude-sonnet-4", 7);
+		const light = routed("MEDIUM", "openai", "gpt-4o", 3);
+		expect(targetShare(heavy, [heavy, light])).toBe(70);
+		expect(targetShare(light, [heavy, light])).toBe(30);
+		expect(targetShare({ weight: 0 }, [{ weight: 0 }])).toBeUndefined();
+	});
+
+	test("models are counted once per provider and model, the request's own model counting as one", () => {
+		expect(
+			distinctModelCount([
+				routed("SIMPLE", "openai", "gpt-4o-mini", 1),
+				routed("MEDIUM", "openai", "gpt-4o-mini", 1),
+				routed("COMPLEX", "anthropic", "claude-opus-4", 1),
+				{ tier: "COMPLEX", weight: 1 },
+			]),
+		).toBe(3);
+		expect(distinctModelCount([])).toBe(0);
 	});
 });

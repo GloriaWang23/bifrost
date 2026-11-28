@@ -1,4 +1,4 @@
-import { DecisionTier } from "@/lib/types/complexityRouter";
+import { COMPLEXITY_TIER_VALUES, DecisionTier, ModelRouterTarget } from "@/lib/types/complexityRouter";
 import { DEFAULT_ROUTING_TARGET, RoutingFallbackFormData, RoutingTargetFormData } from "@/lib/types/routingRules";
 
 // A target in the form: one model for one tier, with the fallbacks that go
@@ -34,3 +34,43 @@ export const removeTargetAt =
 	(index: number): TierTargetsUpdate =>
 	(targets) =>
 		targets.filter((_, i) => i !== index);
+
+// heaviestTarget returns the target with the highest weight, the first of
+// equal ones, or undefined when there is none. It is the target the routers
+// list shows for a router or a tier.
+export function heaviestTarget<T extends { weight: number }>(targets: readonly T[]): T | undefined {
+	let heaviest: T | undefined;
+	for (const target of targets) {
+		if (!heaviest || target.weight > heaviest.weight) heaviest = target;
+	}
+	return heaviest;
+}
+
+// targetsByTier groups a classifier router's targets by tier, in tier order,
+// each tier heaviest first. A target without a tier is left out.
+export function targetsByTier(targets: readonly ModelRouterTarget[]): Record<DecisionTier, ModelRouterTarget[]> {
+	const byTier = Object.fromEntries(COMPLEXITY_TIER_VALUES.map((tier) => [tier, [] as ModelRouterTarget[]])) as Record<
+		DecisionTier,
+		ModelRouterTarget[]
+	>;
+	for (const target of targets) {
+		if (target.tier && target.tier in byTier) byTier[target.tier].push(target);
+	}
+	for (const tier of COMPLEXITY_TIER_VALUES) byTier[tier].sort((a, b) => b.weight - a.weight);
+	return byTier;
+}
+
+// targetShare is a target's share of the weight of the targets it is chosen
+// among, as a whole percentage; undefined when they carry no weight.
+export function targetShare(target: { weight: number }, among: readonly { weight: number }[]): number | undefined {
+	const total = among.reduce((sum, candidate) => sum + (candidate.weight > 0 ? candidate.weight : 0), 0);
+	if (total <= 0) return undefined;
+	return Math.round((Math.max(target.weight, 0) / total) * 100);
+}
+
+// distinctModelCount counts the different models targets send to, a provider
+// and model pair each; a target that names neither keeps the request's model
+// and counts as one more.
+export function distinctModelCount(targets: readonly ModelRouterTarget[]): number {
+	return new Set(targets.map((target) => `${target.provider ?? ""}/${target.model ?? ""}`)).size;
+}
