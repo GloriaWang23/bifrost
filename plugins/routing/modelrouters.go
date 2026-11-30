@@ -22,11 +22,7 @@ import (
 //
 // Every classifier router owns one. A conditional router classifies nothing,
 // so it has none: the plugin serves it from its saved record and its routing
-// alone, and a gateway with many of them builds nothing for them. The
-// Complexity Router page's config, which
-// routing rules read complexity_tier from, is served by the plugin's own
-// fields, the ones it had before routers existed; complexityRuntime views
-// them as a runtime with no id, so one classification path serves both.
+// alone, and a gateway with many of them builds nothing for them.
 // Request capture and phrase suggestions are a model router's only: each
 // captures its own classified requests (see complexitycapture.go).
 //
@@ -37,19 +33,17 @@ import (
 // settings and session toggle. The classifiers are closed when the last router
 // using them leaves (classifiersUsed).
 type modelRouterRuntime struct {
-	id string // "" for the Complexity Router page's config
+	id string
 	// record reads the router as saved: its name, targets and routing come from the live store,
-	// so the runtime keeps only what it derives (the resolved config) and its classifiers. nil
-	// for the Complexity Router page's config.
+	// so the runtime keeps only what it derives (the resolved config) and its classifiers.
 	record         func() (*registry.ModelRouter, bool)
 	config         *atomic.Pointer[complexity.AnalyzerConfig]
 	sessionEnabled *atomic.Bool
-	shareKey       *atomic.Pointer[string] // see classifierKey; nil for the Complexity Router page's config
+	shareKey       *atomic.Pointer[string] // see classifierKey
 	semantic       *complexity.SemanticClassifier
 	llm            *complexity.LLMClassifier
-	capture        *complexity.RequestCapture // nil for the Complexity Router page's config, when capture is not started, or for a router that joined another's classifiers
+	capture        *complexity.RequestCapture // nil when capture is not started, or for a router that joined another's classifiers
 	built          bool                       // the router built the classifiers it uses, so what they capture is keyed by it
-	shared         bool                       // a view over the plugin's own fields, closed by Cleanup
 }
 
 // modelRouterState is the state a model router owns.
@@ -62,7 +56,7 @@ type modelRouterState struct {
 // classifierKey names the classifier settings the router classifies with, as
 // classifierShareKey made it. Routers with the same key use the same
 // classifiers and reuse one classification within a request. Empty for a
-// router that shares neither, and for the Complexity Router page's config.
+// router that shares neither.
 func (rt *modelRouterRuntime) classifierKey() string {
 	if rt.shareKey == nil {
 		return ""
@@ -125,19 +119,14 @@ func routerWithClassifierKey(routers map[string]*modelRouterRuntime, id, key str
 	return nil
 }
 
-// logEngine is the engine a runtime's classification logs are tagged with:
-// the model router engine for a router, and the routing rule engine for the
-// Complexity Router page's config, which routing rules classify with.
+// logEngine is the engine a runtime's classification logs are tagged with: the model router
+// engine.
 func (rt *modelRouterRuntime) logEngine() string {
-	if rt.id == "" {
-		return schemas.RoutingEngineRoutingRule
-	}
 	return schemas.RoutingEngineModelRouter
 }
 
-// publishProposal publishes a classifier result and its routing log, as
-// publishComplexityProposal does, tagged with the runtime's engine. A reused
-// answer's log line was written by the router that classified.
+// publishProposal publishes a classifier result and its routing log, tagged with the runtime's
+// engine. A reused answer's log line was written by the router that classified.
 func (rt *modelRouterRuntime) publishProposal(ctx *schemas.BifrostContext, proposal complexityProposal) {
 	publishComplexityDecision(ctx, proposal.Result, proposal.Mechanism, proposal.Score)
 	if proposal.LogMessage != "" && !proposal.Reused {
@@ -167,21 +156,6 @@ func (rt *modelRouterRuntime) displayName() string {
 	return rt.id
 }
 
-// complexityRuntime returns the view over the plugin's own fields: the
-// Complexity Router page's config, which routing rules read complexity_tier
-// from. It has no id, name or targets: it is not a model router. It is built
-// on each call, so a plugin assembled field by field, as tests do, still has
-// one.
-func (p *RoutingPlugin) complexityRuntime() *modelRouterRuntime {
-	return &modelRouterRuntime{
-		config:         &p.complexityConfig,
-		sessionEnabled: &p.sessionEnabled,
-		semantic:       p.semanticClassifier,
-		llm:            p.llmClassifier,
-		shared:         true,
-	}
-}
-
 // modelRouters returns the served model routers keyed by id. The map is never
 // mutated in place; writers replace it under routersMu.
 func (p *RoutingPlugin) modelRouters() map[string]*modelRouterRuntime {
@@ -198,9 +172,9 @@ func (p *RoutingPlugin) modelRouter(id string) (*modelRouterRuntime, bool) {
 	return rt, ok
 }
 
-// allClassifiers returns every classifier the plugin runs: the Complexity
-// Router page's first, then the model routers' by id. Routers that share
-// classifiers are listed once, through the first of them.
+// allClassifiers returns every classifier the plugin runs: the model routers'
+// by id. Routers that share classifiers are listed once, through the first of
+// them.
 func (p *RoutingPlugin) allClassifiers() []*modelRouterRuntime {
 	routers := p.modelRouters()
 	ids := make([]string, 0, len(routers))
@@ -208,8 +182,7 @@ func (p *RoutingPlugin) allClassifiers() []*modelRouterRuntime {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	all := make([]*modelRouterRuntime, 0, len(routers)+1)
-	all = append(all, p.complexityRuntime())
+	all := make([]*modelRouterRuntime, 0, len(routers))
 	listed := make(map[*complexity.SemanticClassifier]struct{}, len(routers))
 	for _, id := range ids {
 		rt := routers[id]
@@ -273,8 +246,8 @@ func applyRouterSettings(rt *modelRouterRuntime, resolved *complexity.AnalyzerCo
 	configureRouterCapture(rt, resolved)
 }
 
-// newModelRouterRuntime builds a router's classifiers with the collaborators
-// the plugin's own classifier was given: the warm coordinator, the embedding
+// newModelRouterRuntime builds a router's classifiers with the plugin's shared
+// collaborators: the warm coordinator, the embedding
 // width store, the generation registry, and whatever embedding and chat
 // executors are wired, and a request capture of its own for phrase
 // suggestions.
@@ -352,10 +325,9 @@ func (p *RoutingPlugin) routerRecordReader(id string) func() (*registry.ModelRou
 // close stops what a runtime holds once its router has left it: its capture,
 // which finishes writing what it queued, and its classifiers unless other
 // routers still classify with them (stillUsed, read while the routers were
-// locked). The Complexity Router page's are the plugin's and are closed by
-// Cleanup.
+// locked).
 func (rt *modelRouterRuntime) close(logger schemas.Logger, stillUsed bool) {
-	if rt == nil || rt.shared {
+	if rt == nil {
 		return
 	}
 	if rt.semantic != nil && !stillUsed {
@@ -587,7 +559,6 @@ func (p *RoutingPlugin) forEachModelRouter(fn func(rt *modelRouterRuntime)) {
 // forEachRouterClassifiers applies a collaborator change to the model routers'
 // classifiers, once for each set: routers that share classifiers are visited
 // through one of them, so a change that restarts a warmup restarts it once.
-// The caller has already updated the plugin's own classifiers.
 func (p *RoutingPlugin) forEachRouterClassifiers(fn func(rt *modelRouterRuntime)) {
 	routers := p.modelRouters()
 	if len(routers) == 0 {

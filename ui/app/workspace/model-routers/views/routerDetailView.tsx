@@ -7,7 +7,7 @@ import { useFeatureFlag } from "@/hooks/useFeatureFlag";
 import { FEATURE_FLAGS } from "@/lib/constants/featureFlags";
 import { getErrorMessage } from "@/lib/store";
 import { useDeleteModelRouterMutation, useGetModelRouterQuery, useUpdateModelRouterMutation } from "@/lib/store/apis/governanceApi";
-import { isConditionalRouter, MAX_SEMANTIC_PHRASES } from "@/lib/types/complexityRouter";
+import { isConditionalRouter, MAX_SEMANTIC_PHRASES } from "@/lib/types/modelRouters";
 import SuggestionsDraftBar from "./suggestionsDraftBar";
 import SuggestionsTab, { suggestionsViewParser } from "./suggestionsTab";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
@@ -116,7 +116,7 @@ export default function RouterDetailView({ routerId, traffic, trafficFilter, onB
 	}
 
 	// A conditional router has no classifier: its page is an overview and its
-	// routing, as a routing rule's was.
+	// routing.
 	const conditional = isConditionalRouter(data);
 	const showSuggestions = !conditional && suggestionsFlagOn && config.live.classifier === "semantic";
 	// Suggestions only serve the semantic classifier, and only show with their

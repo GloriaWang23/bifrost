@@ -6486,7 +6486,7 @@ func TestMigrationRoutingRulesToModelRouters(t *testing.T) {
 	t.Run("rules become routers", func(t *testing.T) {
 		store, db := setupFullMigrationDB(t)
 		settings := testSessionAnalyzerConfig()
-		require.NoError(t, store.UpdateComplexityAnalyzerConfig(ctx, settings))
+		storeComplexityAnalyzerConfig(t, db, settings)
 		existing := testModelRouterWithRouting("existing", "Existing", ModelRouterRouting{Enabled: true, Scope: "global", Priority: 1})
 		require.NoError(t, store.CreateModelRouter(ctx, existing))
 		require.NoError(t, store.SetModelRouterTargets(ctx, "existing", testModelRouterTargets()))
@@ -6518,8 +6518,8 @@ func TestMigrationRoutingRulesToModelRouters(t *testing.T) {
 		require.NoError(t, db.Preload("Targets").Order("id").Find(&stored).Error)
 		before, err := store.GetModelRouters(ctx)
 		require.NoError(t, err)
-		saved, err := store.GetComplexityAnalyzerConfig(ctx)
-		require.NoError(t, err)
+		saved := readStoredComplexityRouterSettings(t, db)
+		require.NotNil(t, saved)
 		want, err := ModelRoutersFromRoutingRules(stored, saved, before)
 		require.NoError(t, err)
 

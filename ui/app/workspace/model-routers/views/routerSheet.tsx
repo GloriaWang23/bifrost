@@ -8,12 +8,12 @@ import { Switch } from "@/components/ui/switch";
 import { getErrorMessage } from "@/lib/store";
 import { useSetModelRouterRoutingMutation, useUpdateModelRouterMutation } from "@/lib/store/apis/governanceApi";
 import { useGetProvidersQuery } from "@/lib/store/apis/providersApi";
-import { MODEL_ROUTER_EMPTY_TARGETS, ModelRouter } from "@/lib/types/complexityRouter";
+import { MODEL_ROUTER_EMPTY_TARGETS, ModelRouter } from "@/lib/types/modelRouters";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { RoutingRuleScope } from "@/lib/types/routingRules";
+import { RoutingScope } from "@/lib/types/routing";
 import { modelRouterSheetSchema, type ModelRouterSheetFormSchema } from "@/lib/types/schemas";
-import { validateRateLimitAndBudgetRules, validateRoutingRules } from "@/lib/utils/celConverterRouting";
-import { normalizeRoutingRuleGroupQuery } from "@/lib/utils/routingRuleGroupQuery";
+import { validateRateLimitAndBudgetRules, validateRoutingRegexes } from "@/lib/utils/celConverterRouting";
+import { normalizeRuleGroupQuery } from "@/lib/utils/ruleGroupQuery";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { LoaderCircle } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
@@ -43,9 +43,9 @@ interface RouterSheetProps {
 
 // RouterSheet edits what a router is and when it runs: its name and
 // description, whether it is on, and its routing (scope, priority and
-// condition), laid out like the routing rule sheet. Its classifier and its
-// models are larger and keep their own tabs. Mount it only while it is open,
-// so each opening starts from the saved router.
+// condition). Its classifier and its models are larger and keep their own
+// tabs. Mount it only while it is open, so each opening starts from the saved
+// router.
 //
 // Edits are compared with a baseline kept in state: the router as it was when
 // the sheet opened, not the router prop, which is live query data and may
@@ -84,7 +84,7 @@ export function RouterSheet({ router, onClose, turnOn = false, onSaved }: Router
 	const [condition, setCondition] = useState<RouterCondition>(() => ({
 		mode: openedMode,
 		celExpression: opened.routing.cel_expression ?? "",
-		query: normalizeRoutingRuleGroupQuery(opened.routing.query),
+		query: normalizeRuleGroupQuery(opened.routing.query),
 	}));
 	const [celError, setCelError] = useState<string | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
@@ -102,9 +102,9 @@ export function RouterSheet({ router, onClose, turnOn = false, onSaved }: Router
 		setSubmitError(null);
 		// Builder-only checks: they read the visual query, which CEL mode does
 		// not have. A typed CEL expression is checked by the gateway on save.
-		// These are toasts, as in the routing rule sheet.
+		// These are toasts.
 		if (condition.mode === "builder") {
-			const regexErrors = validateRoutingRules(condition.query);
+			const regexErrors = validateRoutingRegexes(condition.query);
 			if (regexErrors.length > 0) {
 				toast.error(t("routing.invalidRegex", { errors: regexErrors.join("\n") }));
 				return;
@@ -270,7 +270,7 @@ export function RouterSheet({ router, onClose, turnOn = false, onSaved }: Router
 								/>
 							</div>
 
-							{values.scope !== RoutingRuleScope.Global && (
+							{values.scope !== RoutingScope.Global && (
 								<FormField
 									control={form.control}
 									name="scope_id"

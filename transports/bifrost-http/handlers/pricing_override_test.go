@@ -60,12 +60,6 @@ func (pricingOverrideTestGovernanceManager) ReloadProvider(context.Context, sche
 func (pricingOverrideTestGovernanceManager) RemoveProvider(context.Context, schemas.ModelProvider) error {
 	return nil
 }
-func (pricingOverrideTestGovernanceManager) ReloadRoutingRule(context.Context, string) error {
-	return nil
-}
-func (pricingOverrideTestGovernanceManager) RemoveRoutingRule(context.Context, string) error {
-	return nil
-}
 func (pricingOverrideTestGovernanceManager) UpsertPricingOverride(context.Context, *configstoreTables.TablePricingOverride) error {
 	return nil
 }

@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
@@ -17,34 +16,13 @@ import (
 	"github.com/maximhq/bifrost/plugins/routing/complexity"
 )
 
-// DefaultChainMaxDepth is the default maximum depth for routing rule chain evaluation.
+// DefaultChainMaxDepth is the default maximum depth for chained model router evaluation.
 const DefaultChainMaxDepth = 10
 
 // ScopeLevel represents a level in the scope precedence hierarchy
 type ScopeLevel struct {
 	ScopeName string // "virtual_key", "team", "customer", or "global"
 	ScopeID   string // empty string for global scope
-}
-
-// Decision is the output of routing rule evaluation
-// Represents which provider/model to route to and fallback chain
-type Decision struct {
-	Provider        string                              // Primary provider (e.g., "openai", "azure")
-	Model           string                              // Model to use (or empty to use original)
-	KeyID           string                              // Optional: pin a specific API key by UUID ("" = no pin)
-	Fallbacks       []configstoreTables.RoutingFallback // Fallback chain, each optionally pinning a provider key
-	TTFTTimeout     time.Duration                       // TTFT deadline for streaming attempts (0 = none); comes from the selected target
-	MatchedRuleID   string                              // ID of the rule that matched
-	MatchedRuleName string                              // Name of the rule that matched
-}
-
-// targetTTFTTimeout converts a target's ttft_timeout_ms into a duration; unset or
-// non-positive means no deadline.
-func targetTTFTTimeout(target configstoreTables.TableRoutingTarget) time.Duration {
-	if target.TTFTTimeoutMs == nil || *target.TTFTTimeoutMs <= 0 {
-		return 0
-	}
-	return time.Duration(*target.TTFTTimeoutMs) * time.Millisecond
 }
 
 // GovernanceScope is who a request is governed as: the identifiers the access it carries was resolved
@@ -65,7 +43,7 @@ type GovernanceScope struct {
 	CustomerName   string
 }
 
-// EvaluationContext holds all data needed for routing rule evaluation
+// EvaluationContext holds all data a model router condition is evaluated on.
 type EvaluationContext struct {
 	Scope                    GovernanceScope                      // who the request is governed as
 	Provider                 schemas.ModelProvider                // Current provider
@@ -78,7 +56,7 @@ type EvaluationContext struct {
 	ComputeComplexity        func() *complexity.ComplexityResult  // Lazy complexity computation; called at most once when a rule references "complexity_tier"
 }
 
-// GovernanceStore is the slice of governance state routing rules read: the virtual key
+// GovernanceStore is the slice of governance state router conditions read: the virtual key
 // behind the request (for the scope chain and the vk/team/customer CEL variables) and the
 // live budget/rate-limit usage that budget_used, tokens_used and request expose.
 //
@@ -87,269 +65,6 @@ type EvaluationContext struct {
 // with zero values instead of real usage.
 type GovernanceStore interface {
 	GetBudgetAndRateLimitStatus(ctx *schemas.BifrostContext, provider schemas.ModelProvider, model string, budgetBaselines map[string]float64, tokenBaselines map[string]int64, requestBaselines map[string]int64) *governance.BudgetAndRateLimitStatus
-}
-
-type Engine struct {
-	rules         *Store
-	governance    GovernanceStore
-	logger        schemas.Logger
-	chainMaxDepth *int // pointer to live config value; changes are reflected immediately
-}
-
-// NewEngine creates a new Engine
-func NewEngine(rules *Store, governanceStore GovernanceStore, logger schemas.Logger, chainMaxDepth *int) (*Engine, error) {
-	if rules == nil {
-		return nil, fmt.Errorf("rule store cannot be nil")
-	}
-	if governanceStore == nil {
-		return nil, fmt.Errorf("governance store cannot be nil")
-	}
-	if logger == nil {
-		return nil, fmt.Errorf("logger cannot be nil")
-	}
-	if chainMaxDepth == nil {
-		return nil, fmt.Errorf("chainMaxDepth cannot be nil")
-	}
-	if *chainMaxDepth <= 0 {
-		return nil, fmt.Errorf("chainMaxDepth must be greater than 0")
-	}
-
-	return &Engine{
-		rules:         rules,
-		governance:    governanceStore,
-		logger:        logger,
-		chainMaxDepth: chainMaxDepth,
-	}, nil
-}
-
-// EvaluateRoutingRules evaluates routing rules for a given context and returns a routing decision.
-// Implements scope precedence: VirtualKey > Team > Customer > Global (first-match-wins within each iteration).
-// When a matched rule has chain_rule=true, the resolved provider/model is fed back into the evaluator
-// and the full scope chain is re-evaluated with the updated context. This repeats until:
-//  1. No rule matches the current context
-//  2. A terminal rule matches (chain_rule=false, the default)
-//  3. Every chain-rule that could match has already fired once (all candidates exhausted)
-//  4. The chain exceeds the configured max depth (chainMaxDepth, default 10)
-func (re *Engine) EvaluateRoutingRules(ctx *schemas.BifrostContext, routingCtx *EvaluationContext) (*Decision, error) {
-	if routingCtx == nil {
-		return nil, fmt.Errorf("routing context cannot be nil")
-	}
-
-	re.logger.Debug("[Engine] Starting rule evaluation for provider=%s, model=%s", routingCtx.Provider, routingCtx.Model)
-
-	// Mutable provider/model that advances through the chain; all other context fields are immutable.
-	currentProvider := routingCtx.Provider
-	currentModel := routingCtx.Model
-
-	// Track which rule IDs have already fired to prevent a rule from matching more than once per chain.
-	// This allows a self-looping rule (target == current state) to fire once and then let subsequent
-	// rules in the chain run, rather than halting with a cycle error.
-	visitedRuleIDs := map[string]struct{}{}
-
-	// Build scope chain once — it's based on the immutable VirtualKey and user
-	// identity and won't change across chain steps.
-	scopeChain := buildScopeChain(routingCtx.Scope)
-
-	// Cache rules per scope upfront to avoid redundant store lookups when rules chain
-	// and we re-evaluate the scope hierarchy on subsequent steps.
-	rulesPerScope := make(map[ScopeLevel][]*configstoreTables.TableRoutingRule, len(scopeChain))
-	for _, scope := range scopeChain {
-		rules := re.rules.GetScopedRules(ctx, scope.ScopeName, scope.ScopeID)
-		if len(rules) == 0 {
-			continue
-		}
-		re.logger.Debug("[Engine] Loaded %d rules for scope=%s, scopeID=%s", len(rules), scope.ScopeName, scope.ScopeID)
-		rulesPerScope[scope] = rules
-	}
-
-	if len(rulesPerScope) == 0 {
-		re.logger.Debug("[Engine] No routing rules found for any scope, skipping evaluation")
-		return nil, nil
-	}
-
-	ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo,
-		fmt.Sprintf("Evaluating routing rules for model=%s, provider=%s, requestType=%s", routingCtx.Model, routingCtx.Provider, routingCtx.RequestType))
-	ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo, fmt.Sprintf("Scope chain: %v", scopeChainToStrings(scopeChain)))
-
-	var finalDecision *Decision
-	var complexityResult *complexity.ComplexityResult
-	ComputeComplexity := routingCtx.ComputeComplexity
-
-	for chainStep := 0; ; chainStep++ {
-		// TERMINATION 4: Chain exceeded configured max depth.
-		maxDepth := *re.chainMaxDepth
-		if chainStep >= maxDepth {
-			re.logger.Warn("[Engine] Routing rule chain exceeded max depth (%d), stopping", maxDepth)
-			ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelWarn, fmt.Sprintf("Chain exceeded max depth (%d) at step %d, stopping. Final resolved: provider=%s, model=%s", maxDepth, chainStep, currentProvider, currentModel))
-			break
-		}
-
-		if chainStep > 0 {
-			ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo, fmt.Sprintf("Chain step %d: re-evaluating with provider=%s, model=%s", chainStep, currentProvider, currentModel))
-		}
-
-		// Build CEL variables for the current chain step's provider/model.
-		iterCtx := *routingCtx
-		iterCtx.Provider = currentProvider
-		iterCtx.Model = currentModel
-		// Refresh budget/rate-limit status for the current provider/model so chained
-		// rules that test budget_used, tokens_used, or request see fresh data.
-		iterCtx.BudgetAndRateLimitStatus = re.governance.GetBudgetAndRateLimitStatus(ctx, currentProvider, currentModel, nil, nil, nil)
-
-		variables, err := extractRoutingVariables(&iterCtx)
-		if err != nil {
-			re.logger.Error("[Engine] Failed to extract routing variables: %v", err)
-			ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelError, fmt.Sprintf("Failed to extract routing variables: %v", err))
-			return nil, fmt.Errorf("failed to extract routing variables: %w", err)
-		}
-		if complexityResult != nil {
-			variables["complexity_tier"] = complexityResult.Tier
-		}
-
-		re.logger.Debug("[Engine] Chain Step: %d", chainStep)
-
-		var stepDecision *Decision
-		var matchedRule *configstoreTables.TableRoutingRule
-		var matchedTargetWeight float64
-
-	outerLoop:
-		for _, scope := range scopeChain {
-			rules, ok := rulesPerScope[scope]
-			if !ok {
-				continue
-			}
-			re.logger.Debug("[Engine] Evaluating scope=%s, scopeID=%s, ruleCount=%d", scope.ScopeName, scope.ScopeID, len(rules))
-
-			ruleNames := make([]string, 0, len(rules))
-			for _, r := range rules {
-				ruleNames = append(ruleNames, r.Name)
-			}
-
-			ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo, fmt.Sprintf("Evaluating scope %s: %d rules [%s]", scope.ScopeName, len(rules), strings.Join(ruleNames, ", ")))
-
-			for _, rule := range rules {
-				if _, fired := visitedRuleIDs[rule.ID]; fired {
-					re.logger.Debug("[Engine] Skipping rule %s (already fired this chain)", rule.Name)
-					ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo, fmt.Sprintf("Rule '%s' skipped: already fired in this chain", rule.Name))
-					continue
-				}
-				re.logger.Debug("[Engine] Evaluating rule: name=%s, expression=%s", rule.Name, rule.CelExpression)
-
-				compiled, err := re.rules.compile(rule)
-				if err != nil {
-					re.logger.Warn("[Engine] Failed to compile rule %s: %v", rule.Name, err)
-					ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelError, fmt.Sprintf("Rule '%s' skipped: compile error: %v", rule.Name, err))
-					continue
-				}
-
-				// Lazy complexity: compute only when the rule's outcome depends on complexity and it hasn't been computed yet
-				program, referencesComplexity := compiled.program, compiled.referencesComplexity
-				if complexityResult == nil && ComputeComplexity != nil && referencesComplexity && celOutcomeDependsOn(program, variables, "complexity_tier") {
-					complexityResult = ComputeComplexity()
-					ComputeComplexity = nil // compute at most once
-					if complexityResult != nil {
-						variables["complexity_tier"] = complexityResult.Tier
-					}
-				}
-
-				var unknowns []*cel.AttributePatternType
-				if referencesComplexity && complexityResult == nil {
-					unknowns = append(unknowns, cel.AttributePattern("complexity_tier"))
-				}
-
-				matched, err := evaluateCELExpression(program, variables, unknowns...)
-				if err != nil {
-					re.logger.Warn("[Engine] Failed to evaluate rule %s: %v", rule.Name, err)
-					ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelError, fmt.Sprintf("Rule '%s' skipped: eval error: %v", rule.Name, err))
-					continue
-				}
-
-				re.logger.Debug("[Engine] Rule %s evaluation result: matched=%v", rule.Name, matched)
-
-				if !matched {
-					ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo,
-						fmt.Sprintf("Rule '%s' [%s] → no match (%s)", rule.Name, rule.CelExpression, buildNoMatchContext(rule.CelExpression, variables)))
-					continue
-				}
-
-				target, ok := selectWeightedTarget(rule.Targets)
-				if !ok {
-					re.logger.Debug("[Engine] Rule %s matched but has no valid targets (empty list or all-negative weights), skipping — note: all-zero weights use uniform selection and would not reach here", rule.Name)
-					ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelError, fmt.Sprintf("Rule '%s' [%s] → matched but no valid targets (empty or all-negative weights), skipping", rule.Name, rule.CelExpression))
-					continue
-				}
-
-				provider := string(currentProvider)
-				if target.Provider != nil && *target.Provider != "" {
-					provider = *target.Provider
-				}
-
-				model := currentModel
-				if target.Model != nil && *target.Model != "" {
-					model = *target.Model
-				}
-
-				keyID := ""
-				if target.KeyID != nil {
-					keyID = *target.KeyID
-				}
-
-				stepDecision = &Decision{
-					Provider:        provider,
-					Model:           model,
-					KeyID:           keyID,
-					Fallbacks:       rule.ParsedFallbacks,
-					TTFTTimeout:     targetTTFTTimeout(target),
-					MatchedRuleID:   rule.ID,
-					MatchedRuleName: rule.Name,
-				}
-				matchedRule = rule
-				matchedTargetWeight = target.Weight
-				break outerLoop
-			}
-		}
-
-		// TERMINATION 1: No rule matched this iteration.
-		if stepDecision == nil {
-			break
-		}
-
-		// Accumulate: last match wins for all fields.
-		finalDecision = stepDecision
-
-		ttftSuffix := ""
-		if stepDecision.TTFTTimeout > 0 {
-			ttftSuffix = fmt.Sprintf(", ttft_timeout=%s", stepDecision.TTFTTimeout)
-		}
-		chainSuffix := ""
-		if matchedRule.ChainRule {
-			chainSuffix = " [chain_rule=true, continuing]"
-		}
-		re.logger.Debug("[Engine] Rule matched! Selected target (weight=%.2f): provider=%s, model=%s, fallbacks=%v%s", matchedTargetWeight, stepDecision.Provider, stepDecision.Model, configstoreTables.RoutingFallbackStrings(stepDecision.Fallbacks), chainSuffix)
-		ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelInfo, fmt.Sprintf("Rule '%s' [%s] → matched, selected target (weight=%.2f): provider=%s, model=%s, fallbacks=%v%s%s", matchedRule.Name, matchedRule.CelExpression, matchedTargetWeight, stepDecision.Provider, stepDecision.Model, configstoreTables.RoutingFallbackStrings(stepDecision.Fallbacks), ttftSuffix, chainSuffix))
-
-		// TERMINATION 2: Rule is terminal (chain_rule=false, the default).
-		if !matchedRule.ChainRule {
-			break
-		}
-
-		// Mark this chain-rule as fired; it will be skipped in all subsequent chain steps.
-		visitedRuleIDs[matchedRule.ID] = struct{}{}
-
-		// Advance context for next chain iteration.
-		currentProvider = schemas.ModelProvider(stepDecision.Provider)
-		currentModel = stepDecision.Model
-	}
-
-	if finalDecision == nil {
-		re.logger.Debug("[Engine] No routing rule matched, using default routing")
-	}
-	return finalDecision, nil
-}
-
-// selectWeightedTarget picks one routing rule target by weight; see pickWeighted.
-func selectWeightedTarget(targets []configstoreTables.TableRoutingTarget) (configstoreTables.TableRoutingTarget, bool) {
-	return pickWeighted(targets, func(t configstoreTables.TableRoutingTarget) float64 { return t.Weight })
 }
 
 // pickWeighted picks one target from the slice using weighted random selection.
@@ -426,19 +141,6 @@ func buildScopeChain(scope GovernanceScope) []ScopeLevel {
 	return append(chain, ScopeLevel{ScopeName: "global", ScopeID: ""})
 }
 
-// celOutcomeDependsOn reports whether the program's result is undecided with identifier
-// marked unknown, so an expensive variable is only computed when the rule needs it
-// (e.g. model == "x" && complexity_tier == "SIMPLE" is already false for other models).
-// Evaluation errors report true, keeping the compute-then-evaluate path unchanged.
-func celOutcomeDependsOn(program cel.Program, variables map[string]any, identifier string) bool {
-	partial, err := cel.PartialVars(variables, cel.AttributePattern(identifier))
-	if err != nil {
-		return true
-	}
-	out, _, err := program.Eval(partial)
-	return err != nil || types.IsUnknown(out)
-}
-
 // evaluateCELExpression evaluates a compiled CEL program with given variables
 func evaluateCELExpression(program cel.Program, variables map[string]any, unknowns ...*cel.AttributePatternType) (bool, error) {
 	if program == nil {
@@ -481,7 +183,7 @@ func evaluateCELExpression(program cel.Program, variables map[string]any, unknow
 }
 
 // extractRoutingVariables builds a map of CEL variables from routing context
-// This map is used to evaluate CEL expressions in routing rules
+// This map is used to evaluate model router conditions.
 func extractRoutingVariables(ctx *EvaluationContext) (map[string]interface{}, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("routing context cannot be nil")
@@ -537,9 +239,9 @@ func extractRoutingVariables(ctx *EvaluationContext) (map[string]interface{}, er
 		variables["request"] = 0.0
 	}
 
-	// Placeholder only: EvaluateRoutingRules fills this lazily when a rule
-	// actually references complexity_tier. If complexity is unavailable, it is
-	// evaluated as a CEL unknown so negative predicates do not accidentally match.
+	// Declared in the CEL environment but never read: ValidateModelRouterCEL refuses a
+	// condition that uses complexity_tier, since a classifier router decides the tier only
+	// once it has taken the request. Set so every declared variable has a value.
 	variables["complexity_tier"] = ""
 
 	return variables, nil
@@ -657,7 +359,7 @@ func ValidateCELExpression(expr string) error {
 	return nil
 }
 
-// createCELEnvironment creates a new CEL environment for routing rules
+// createCELEnvironment creates a new CEL environment for model router conditions.
 func createCELEnvironment() (*cel.Env, error) {
 	return cel.NewEnv(
 		// Basic request context

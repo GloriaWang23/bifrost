@@ -1,5 +1,5 @@
-import { COMPLEXITY_TIER_VALUES, DecisionTier, ModelRouterTarget } from "@/lib/types/complexityRouter";
-import { DEFAULT_ROUTING_TARGET, RoutingFallbackFormData, RoutingTargetFormData } from "@/lib/types/routingRules";
+import { COMPLEXITY_TIER_VALUES, DecisionTier, ModelRouterTarget } from "@/lib/types/modelRouters";
+import { DEFAULT_ROUTING_TARGET, RoutingFallbackFormData, RoutingTargetFormData } from "@/lib/types/routing";
 
 // A target in the form: one model for one tier, with the fallbacks that go
 // with it.
@@ -34,7 +34,6 @@ export const removeTargetAt =
 	(index: number): TierTargetsUpdate =>
 	(targets) =>
 		targets.filter((_, i) => i !== index);
-
 // heaviestTarget returns the target with the highest weight, the first of
 // equal ones, or undefined when there is none. It is the target the routers
 // list shows for a router or a tier.

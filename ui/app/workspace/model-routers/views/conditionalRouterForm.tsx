@@ -11,10 +11,10 @@ import {
 	DEFAULT_ROUTING_FALLBACK,
 	DEFAULT_ROUTING_TARGET,
 	RoutingFallbackFormData,
-	RoutingRuleScope,
+	RoutingScope,
 	RoutingTargetFormData,
-} from "@/lib/types/routingRules";
-import { parseTTFTTimeoutInput } from "@/lib/utils/routingRules";
+} from "@/lib/types/routing";
+import { parseTTFTTimeoutInput } from "@/lib/utils/routing";
 import { Plus } from "lucide-react";
 import { useCallback, useMemo } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -35,11 +35,10 @@ interface ConditionalRouterFieldsProps {
 	disabled?: boolean;
 }
 
-// ConditionalRouterFields edits everything a conditional router routes on, laid
-// out as the routing rule sheet was: on or off, chaining, scope and priority, the
-// condition, the targets and their weights, the fallbacks, and the first-token
-// cutoff. The wizard's last step and the router's Routing tab both use it, and
-// each saves it its own way.
+// ConditionalRouterFields edits everything a conditional router routes on: on
+// or off, chaining, scope and priority, the condition, the targets and their
+// weights, the fallbacks, and the first-token cutoff. The wizard's last step
+// and the router's Routing tab both use it, and each saves it its own way.
 export function ConditionalRouterFields({
 	form,
 	onChange,
@@ -154,7 +153,7 @@ export function ConditionalRouterFields({
 				</div>
 			</div>
 
-			{form.scope !== RoutingRuleScope.Global && (
+			{form.scope !== RoutingScope.Global && (
 				<ScopeEntityField
 					scope={form.scope}
 					value={form.scope_id}

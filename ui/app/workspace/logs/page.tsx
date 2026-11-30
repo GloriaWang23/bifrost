@@ -90,7 +90,7 @@ export default function LogsPage() {
 			objects: parseAsSafeArrayOf.withDefault([]),
 			selected_key_ids: parseAsSafeArrayOf.withDefault([]),
 			virtual_key_ids: parseAsSafeArrayOf.withDefault([]),
-			// Links from before model routers name a routing rule; the API lists its router's rows.
+			// Older links filter by routing rule ID; the API lists the rows of the router each ID maps to.
 			routing_rule_ids: parseAsSafeArrayOf.withDefault([]),
 			model_router_ids: parseAsSafeArrayOf.withDefault([]),
 			routing_engine_used: parseAsSafeArrayOf.withDefault([]),

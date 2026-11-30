@@ -18,7 +18,7 @@ import (
 )
 
 // ModelRouterMatcher holds the routing of every enabled model router and picks
-// the router that takes a request, after the routing rules.
+// the router that takes a request.
 //
 // It keeps each router's last routing that compiled, grouped by scope,
 // priority ascending, in a live-store table read without a lock, where a write
@@ -97,8 +97,8 @@ func (m *ModelRouterMatcher) storeGroupLocked(key string, group []modelRouterRou
 	}
 }
 
-// ValidateModelRouterCEL checks a router's routing condition: it must compile
-// like a routing rule's, and it must not use complexity_tier, which the
+// ValidateModelRouterCEL checks a router's routing condition: it must compile,
+// and it must not use complexity_tier, which the
 // router decides only once it has taken the request. Empty is valid and takes
 // every request in the router's scope.
 func ValidateModelRouterCEL(expr string) error {
@@ -192,7 +192,7 @@ func (m *ModelRouterMatcher) removeFromScopes(routerID, keep string) {
 }
 
 // HasRoutes reports whether any router is enabled: the per-request gate that
-// lets a gateway with none skip the step, as LocalStore.HasRules does.
+// lets a gateway with none skip the step.
 func (m *ModelRouterMatcher) HasRoutes() bool {
 	if m == nil {
 		return false
@@ -211,19 +211,28 @@ func (m *ModelRouterMatcher) Match(ctx *schemas.BifrostContext, evaluation *Eval
 	return matched, err
 }
 
-// Walk visits each enabled router whose condition holds on evaluation, in the
-// routing rules' order: by scope (virtual key, user, team, customer, global),
+// scopeKey is a scope level's key in the routes table: the scope and the entity it names, empty
+// for the global scope.
+func scopeKey(scope, scopeID string) string {
+	if scope == "global" {
+		return "global:"
+	}
+	return scope + ":" + scopeID
+}
+
+// Walk visits each enabled router whose condition holds on evaluation, by
+// scope (virtual key, user, team, customer, global),
 // then by priority within a scope. visit is given the router's id and reports
 // whether the walk ends there; a router that passes the request on returns
 // false, and the walk goes on to the next one that matches. skip, when not
 // nil, names routers the walk passes over without evaluating their
 // condition, which is how a chained router that already fired stays out of a
 // later pass. A condition that fails to evaluate is logged on the request and
-// its router skipped. As the routing rule engine did, the variables a condition
+// its router skipped. The variables a condition
 // reads are built only once a scope in the request's chain holds a router, so
 // a request no router's scope holds is not evaluated at all.
 //
-// The walk writes the request's routing trail as the routing rules' did: what
+// The walk writes the request's routing trail: what
 // is being routed and the scopes in their order, how many routers each scope
 // holds, and each router passed over with the values its condition read. It
 // writes at most modelRouterTrailLimit of those "no match" lines and counts

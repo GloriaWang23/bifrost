@@ -15,7 +15,7 @@ import (
 )
 
 // modelRouterTiersKey keys the per-request record of each classifier's answer,
-// keyed by runtime id ("" for the Complexity Router page's config). A request
+// keyed by router id. A request
 // can be classified by several routers on its way through the walk; the record
 // keeps each answer, so each router has its own continuation tier persisted
 // (persistComplexityTurnTier), and a classifier asked again within the request
@@ -283,8 +283,7 @@ func (p *RoutingPlugin) visitModelRouter(
 }
 
 // matchedRouterLine is the routing trail's line for a router that chose a
-// target, written as a matched routing rule's was: the router and its
-// condition, the tier a classifier router gave the request, then the target's
+// target: the router and its condition, the tier a classifier router gave the request, then the target's
 // weight, the provider and model the request has once it is applied, and the
 // fallbacks and first-token deadline the choice brings.
 func matchedRouterLine(router *configstore.ModelRouter, name, tier string, choice *routerChoice) string {
@@ -345,7 +344,7 @@ func (p *RoutingPlugin) applyModelRouterChoice(
 		ctx.SetValue(schemas.BifrostContextKeyStreamFirstTokenTimeout, time.Duration(*ms)*time.Millisecond)
 	}
 	if len(choice.fallbacks) > 0 {
-		req.SetFallbacks(resolveRuleFallbacks(ctx, schemas.RoutingEngineModelRouter, "Model router '"+choice.routerName+"'", choice.fallbacks, model))
+		req.SetFallbacks(resolveRouterFallbacks(ctx, schemas.RoutingEngineModelRouter, "Model router '"+choice.routerName+"'", choice.fallbacks, model))
 		return true
 	}
 	return false
@@ -403,11 +402,11 @@ func (p *RoutingPlugin) routerChainMaxDepth() int {
 	return rules.DefaultChainMaxDepth
 }
 
-// resolveRuleFallbacks turns a rule's fallback chain into the request's. A
+// resolveRouterFallbacks turns a router's fallback chain into the request's. A
 // fallback that omits its model keeps model, the one the step received, as
 // "provider/" documents; one that names no provider is skipped and logged
-// under engine with the rule's label.
-func resolveRuleFallbacks(ctx *schemas.BifrostContext, engine, label string, fallbacks []configstoreTables.RoutingFallback, model string) []schemas.Fallback {
+// under engine with the router's label.
+func resolveRouterFallbacks(ctx *schemas.BifrostContext, engine, label string, fallbacks []configstoreTables.RoutingFallback, model string) []schemas.Fallback {
 	resolved := make([]schemas.Fallback, 0, len(fallbacks))
 	for _, fb := range fallbacks {
 		fallback := fb.Resolved()

@@ -12,10 +12,10 @@ import { ProviderIcons, ProviderIconType, RenderProviderIcon } from "@/lib/const
 import { getLocale } from "@/lib/i18n";
 import { getErrorMessage } from "@/lib/store";
 import { useDeleteModelRouterMutation, useGetModelRoutersQuery, useSetModelRouterRoutingMutation } from "@/lib/store/apis/governanceApi";
-import { COMPLEXITY_TIER_VALUES, DecisionTier, isConditionalRouter, ModelRouter, ModelRouterTarget } from "@/lib/types/complexityRouter";
+import { COMPLEXITY_TIER_VALUES, DecisionTier, isConditionalRouter, ModelRouter, ModelRouterTarget } from "@/lib/types/modelRouters";
 import { getScopeLabel } from "@/lib/utils/labels";
 import { showLoadError } from "@/lib/utils/loadError";
-import { getPriorityBadgeClass } from "@/lib/utils/routingRules";
+import { getPriorityBadgeClass } from "@/lib/utils/routing";
 import { useDebouncedValue } from "@/hooks/useDebounce";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import { Box, ChevronLeft, ChevronRight, GitBranch, Plus, Search } from "lucide-react";
@@ -31,9 +31,9 @@ import { distinctModelCount, heaviestTarget, targetsByTier, targetShare } from "
 import { TrafficPeriodPicker } from "./trafficPeriodPicker";
 import { routerRequests, type RouterTrafficRead, type TrafficFilter } from "./useRouterTraffic";
 
-// RouterEnabledSwitch turns a router on or off, as a routing rule's switch
-// does. It sends only `enabled`, so a scope, condition or priority changed
-// elsewhere since this view loaded is left as it is.
+// RouterEnabledSwitch turns a router on or off. It sends only `enabled`, so a
+// scope, condition or priority changed elsewhere since this view loaded is left
+// as it is.
 export function RouterEnabledSwitch({ router, disabled }: { router: ModelRouter; disabled?: boolean }) {
 	const { t } = useTranslation("models", { keyPrefix: "routing.modelRouters" });
 	const [setRouting] = useSetModelRouterRoutingMutation();
@@ -63,7 +63,7 @@ interface RoutersTableProps {
 	onCreate: () => void;
 }
 
-// PAGE_SIZE is how many routers a page of the list shows, as the routing rule list showed.
+// PAGE_SIZE is how many routers a page of the list shows.
 const PAGE_SIZE = 25;
 
 // The status filter: every router, or only the ones on or off.
@@ -173,9 +173,8 @@ function RoutesTo({ router }: { router: ModelRouter }) {
 // RoutersTable is the Routers section's list: each router with what it
 // classifies with, where it sends requests, where it takes them (scope and
 // priority), how many it took over the chosen period, and whether it is on,
-// with the same row actions as routing rules. It is paged, searched and
-// filtered by status on the server, and leaves out the classifier keywords it
-// does not show.
+// with edit and delete row actions. It is paged, searched and filtered by
+// status on the server, and leaves out the classifier keywords it does not show.
 export function RoutersTable({ traffic, trafficFilter, onOpenRouter, onCreate }: RoutersTableProps) {
 	const { t } = useTranslation("models", { keyPrefix: "routing.modelRouters" });
 	const { t: tcpx } = useTranslation("models", { keyPrefix: "routing.complexityUi" });
@@ -226,8 +225,7 @@ export function RoutersTable({ traffic, trafficFilter, onOpenRouter, onCreate }:
 			.finally(() => setDeleting(null));
 	};
 
-	// A first load that failed replaces the list, with a way to retry, as the
-	// routing rules list does.
+	// A first load that failed replaces the list, with a way to retry.
 	if (showLoadError(error, data)) {
 		return <LoadErrorView entity="model routers" error={error} onRetry={() => void refetch()} testId="model-routers-load-error" />;
 	}
@@ -238,7 +236,7 @@ export function RoutersTable({ traffic, trafficFilter, onOpenRouter, onCreate }:
 				{t("pageDescription")}
 			</PageTitle>
 
-			{/* Toolbar: search on the left, actions on the right, as the routing rules and projects lists lay it out. */}
+			{/* Toolbar: search on the left, actions on the right, as the projects list lays it out. */}
 			<div className="flex flex-wrap items-center gap-3">
 				<div className="relative max-w-sm flex-1">
 					<Search className="text-muted-foreground absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2" />

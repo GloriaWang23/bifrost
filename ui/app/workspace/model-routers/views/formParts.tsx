@@ -19,8 +19,8 @@ import { ModelSelector } from "@/components/ui/modelSelector";
 import { ProviderSelector, type ProviderSelectorOption } from "@/components/ui/providerSelector";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getUserPicker } from "@/lib/registries/userPicker";
-import { ROUTING_RULE_SCOPES, RoutingFallbackFormData, RoutingTargetFormData } from "@/lib/types/routingRules";
-import { isValidRuleGroupType } from "@/lib/utils/routingRuleGroupQuery";
+import { ROUTING_SCOPES, RoutingFallbackFormData, RoutingTargetFormData } from "@/lib/types/routing";
+import { isValidRuleGroupType } from "@/lib/utils/ruleGroupQuery";
 import type { TFunction } from "i18next";
 import { Edit, MoreHorizontal, Trash2, X } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
@@ -31,8 +31,7 @@ import "@enterprise/lib/registrations/userPicker";
 
 // Form pieces the model router views share: the routing condition and scope
 // fields, a row's actions and delete confirmation, and the target and fallback
-// rows. They follow the routing rule screens, which this section copies from
-// rather than changes.
+// rows.
 
 export type ConditionMode = "builder" | "cel";
 
@@ -95,7 +94,7 @@ export function ScopeSelect({ id, value, onChange, testId }: ScopeSelectProps) {
 					<SelectValue placeholder={t("routing.selectScope")} />
 				</SelectTrigger>
 				<SelectContent>
-					{ROUTING_RULE_SCOPES.map((scopeOption) => (
+					{ROUTING_SCOPES.map((scopeOption) => (
 						<SelectItem key={scopeOption.value} value={scopeOption.value}>
 							{scopeOption.label}
 						</SelectItem>
@@ -162,7 +161,7 @@ interface RowActionsMenuProps {
 	ariaLabel: string;
 }
 
-/** The edit and delete menu on a table row, as routing rules have. */
+/** The edit and delete menu on a table row. */
 export function RowActionsMenu({ id, testIdPrefix, canUpdate, canDelete, onEdit, onDelete, ariaLabel }: RowActionsMenuProps) {
 	const { t: tc } = useTranslation("common");
 	const [isOpen, setIsOpen] = useState(false);

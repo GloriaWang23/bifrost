@@ -1,9 +1,9 @@
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/store";
 import { useSetModelRouterRoutingMutation, useSetModelRouterTargetsMutation } from "@/lib/store/apis/governanceApi";
-import type { ModelRouter } from "@/lib/types/complexityRouter";
-import { validateRateLimitAndBudgetRules, validateRoutingRules } from "@/lib/utils/celConverterRouting";
-import { normalizeRoutingRuleGroupQuery } from "@/lib/utils/routingRuleGroupQuery";
+import type { ModelRouter } from "@/lib/types/modelRouters";
+import { validateRateLimitAndBudgetRules, validateRoutingRegexes } from "@/lib/utils/celConverterRouting";
+import { normalizeRuleGroupQuery } from "@/lib/utils/ruleGroupQuery";
 import { LoaderCircle, Save } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -24,7 +24,7 @@ import { initialConditionMode } from "./formParts";
 const savedCondition = (router: ModelRouter): ConditionalRouterCondition => ({
 	mode: initialConditionMode(router.routing),
 	celExpression: router.routing.cel_expression ?? "",
-	query: normalizeRoutingRuleGroupQuery(router.routing.query),
+	query: normalizeRuleGroupQuery(router.routing.query),
 });
 
 interface ConditionalRoutingTabProps {
@@ -33,11 +33,10 @@ interface ConditionalRoutingTabProps {
 }
 
 // ConditionalRoutingTab is a conditional router's whole configuration on one
-// page, as a routing rule's sheet was: which requests it takes and where they
-// go. A save sends the routing on its endpoint, then the targets and the
-// fallback chain together on theirs, so a taken priority or a bad condition is
-// refused before the targets change. Remount it (by key) to start over from
-// the saved router.
+// page: which requests it takes and where they go. A save sends the routing on
+// its endpoint, then the targets and the fallback chain together on theirs, so
+// a taken priority or a bad condition is refused before the targets change.
+// Remount it (by key) to start over from the saved router.
 export function ConditionalRoutingTab({ router, canUpdate }: ConditionalRoutingTabProps) {
 	const { t } = useTranslation("models");
 	const { t: tc } = useTranslation("common");
@@ -79,7 +78,7 @@ export function ConditionalRoutingTab({ router, canUpdate }: ConditionalRoutingT
 		// Builder-only checks read the visual query; a typed CEL expression is
 		// checked by the gateway on save.
 		if (condition.mode === "builder") {
-			const regexErrors = validateRoutingRules(condition.query);
+			const regexErrors = validateRoutingRegexes(condition.query);
 			if (regexErrors.length > 0) return void toast.error(t("routing.invalidRegex", { errors: regexErrors.join("\n") }));
 			const ruleErrors = validateRateLimitAndBudgetRules(condition.query);
 			if (ruleErrors.length > 0) return void toast.error(t("routing.invalidRuleConfig", { errors: ruleErrors.join("\n") }));

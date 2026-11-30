@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/store";
 import { useSetModelRouterTargetsMutation } from "@/lib/store/apis/governanceApi";
-import { ModelRouter } from "@/lib/types/complexityRouter";
+import { ModelRouter } from "@/lib/types/modelRouters";
 import { DBKey } from "@/lib/types/governance";
 import { ModelProvider } from "@/lib/types/config";
 import { LoaderCircle, Save } from "lucide-react";

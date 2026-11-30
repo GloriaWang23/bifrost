@@ -1,24 +1,24 @@
-import type { ModelRouter, ModelRouterRouting, ModelRouterTarget } from "@/lib/types/complexityRouter";
+import type { ModelRouter, ModelRouterRouting, ModelRouterTarget } from "@/lib/types/modelRouters";
 import {
 	DEFAULT_ROUTING_TARGET,
 	RoutingFallbackFormData,
 	RoutingFallbackWire,
-	RoutingRuleScope,
+	RoutingScope,
 	RoutingTargetFormData,
-} from "@/lib/types/routingRules";
+} from "@/lib/types/routing";
 import {
 	denormalizeFallback,
 	normalizeFallback,
 	parseTTFTTimeoutInput,
 	resolveTargetTTFTMs,
 	summarizeTargetsTTFT,
-} from "@/lib/utils/routingRules";
+} from "@/lib/utils/routing";
 import type { TFunction } from "i18next";
 import type { RuleGroupType } from "react-querybuilder";
 import type { ConditionMode } from "./formParts";
 
-// A conditional router's routing as the form holds it: what a routing rule's
-// sheet held, with the condition kept by the condition builder beside it.
+// A conditional router's routing as the form holds it, with the condition
+// kept by the condition builder beside it.
 export interface ConditionalRouterForm {
 	enabled: boolean;
 	chain: boolean;
@@ -46,7 +46,7 @@ export function conditionalRouterForm(router?: Pick<ModelRouter, "routing" | "ta
 	return {
 		enabled: routing?.enabled ?? true,
 		chain: routing?.chain ?? false,
-		scope: routing?.scope ?? RoutingRuleScope.Global,
+		scope: routing?.scope ?? RoutingScope.Global,
 		scope_id: routing?.scope_id ?? "",
 		priority: routing ? String(routing.priority) : "",
 		targets:
@@ -73,7 +73,7 @@ export function validateConditionalRouter(
 	t: TFunction<"models">,
 ): Partial<Record<"scope_id" | "priority" | "targets" | "ttft", string>> {
 	const errors: Partial<Record<"scope_id" | "priority" | "targets" | "ttft", string>> = {};
-	if (form.scope !== RoutingRuleScope.Global && !form.scope_id.trim()) {
+	if (form.scope !== RoutingScope.Global && !form.scope_id.trim()) {
 		errors.scope_id = t("routing.modelRouters.conditional.scopeEntityRequired");
 	}
 	const priority = Number(form.priority);
@@ -111,7 +111,7 @@ export function conditionalRouterTargets(form: ConditionalRouterForm, loadedTTFT
 }
 
 // conditionalRouterFallbacks turns the form's fallbacks into the wire ones,
-// leaving out a row with no provider, as the routing rule sheet did.
+// leaving out a row with no provider.
 export function conditionalRouterFallbacks(form: ConditionalRouterForm): RoutingFallbackWire[] {
 	return form.fallbacks.filter((fallback) => fallback.provider.trim()).map(denormalizeFallback);
 }
@@ -120,7 +120,7 @@ export function conditionalRouterFallbacks(form: ConditionalRouterForm): Routing
 // send. An empty priority is left out, so a new router goes after the others
 // in its scope.
 export function conditionalRouterRouting(form: ConditionalRouterForm, condition: ConditionalRouterCondition): Partial<ModelRouterRouting> {
-	const isGlobal = form.scope === RoutingRuleScope.Global;
+	const isGlobal = form.scope === RoutingScope.Global;
 	const routing: Partial<ModelRouterRouting> = {
 		enabled: form.enabled,
 		chain: form.chain,
