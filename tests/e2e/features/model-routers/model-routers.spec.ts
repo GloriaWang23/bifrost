@@ -77,7 +77,10 @@ test.describe('Routers', () => {
           routers.push(created)
           return route.fulfill({ json: created })
         }
-        return route.fulfill({ json: { routers, count: routers.length } })
+        // The status filter is applied on the gateway, as enabled=true or false.
+        const enabled = new URL(route.request().url()).searchParams.get('enabled')
+        const listed = enabled === null ? routers : routers.filter((router) => String(router.routing.enabled) === enabled)
+        return route.fulfill({ json: { routers: listed, count: listed.length } })
       },
     )
     await page.route(
@@ -398,7 +401,7 @@ test.describe('Routers', () => {
     await expect(page.getByTestId('model-router-row-support-type')).toContainText('Classifier')
   })
 
-  test('should show where each router sends requests', async ({ page }) => {
+  test('should show where each router sends requests and filter the list by status', async ({ page }) => {
     await page.goto('/workspace/model-routers')
     // A conditional router shows its heaviest target and how many more it has.
     await expect(page.getByTestId('model-router-row-eu-azure-routes')).toContainText('gpt-4o')
@@ -411,6 +414,12 @@ test.describe('Routers', () => {
     await expect(page.getByTestId('model-router-row-general-routes')).toContainText('0 models')
     await page.getByTestId('model-router-row-general-tier-simple').hover()
     await expect(page.getByRole('tooltip')).toContainText("Keep the request's model")
+
+    await page.getByTestId('model-routers-status-filter').click()
+    await page.getByRole('option', { name: 'Enabled' }).click()
+    await expect(page).toHaveURL(/status=enabled/)
+    await expect(page.getByTestId('model-router-row-support')).toBeVisible()
+    await expect(page.getByTestId('model-router-row-general')).toHaveCount(0)
   })
 
   test('should create a conditional router with its targets and fallbacks in one call', async ({ page }) => {

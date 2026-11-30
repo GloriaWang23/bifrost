@@ -4,6 +4,7 @@ import { PIN_SHADOW_RIGHT } from "@/components/table/columnPinning";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -15,17 +16,17 @@ import { COMPLEXITY_TIER_VALUES, DecisionTier, isConditionalRouter, ModelRouter,
 import { getScopeLabel } from "@/lib/utils/labels";
 import { showLoadError } from "@/lib/utils/loadError";
 import { getPriorityBadgeClass } from "@/lib/utils/routingRules";
+import { useDebouncedValue } from "@/hooks/useDebounce";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
-import { Box, GitBranch, Plus, Search } from "lucide-react";
+import { Box, ChevronLeft, ChevronRight, GitBranch, Plus, Search } from "lucide-react";
 import { Link } from "@tanstack/react-router";
-import { parseAsString, useQueryState } from "nuqs";
-import { useMemo, useState } from "react";
+import { parseAsString, parseAsStringEnum, useQueryState } from "nuqs";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { DeleteConfirmDialog, RowActionsMenu } from "./formParts";
 import { classifierSummary } from "./overviewTab";
 import { RouterSheet } from "./routerSheet";
-import { matchesRouterSearch } from "./routersTable.utils";
 import { distinctModelCount, heaviestTarget, targetsByTier, targetShare } from "./tierTargets";
 import { TrafficPeriodPicker } from "./trafficPeriodPicker";
 import { routerRequests, type RouterTrafficRead, type TrafficFilter } from "./useRouterTraffic";
@@ -52,6 +53,22 @@ export function RouterEnabledSwitch({ router, disabled }: { router: ModelRouter;
 		/>
 	);
 }
+
+interface RoutersTableProps {
+	// What each router took over the chosen period, read once by the page, with the state of that read.
+	traffic: RouterTrafficRead;
+	// That period, and what the picker needs to change it.
+	trafficFilter: TrafficFilter;
+	onOpenRouter: (id: string) => void;
+	onCreate: () => void;
+}
+
+// PAGE_SIZE is how many routers a page of the list shows, as the routing rule list showed.
+const PAGE_SIZE = 25;
+
+// The status filter: every router, or only the ones on or off.
+const STATUS_FILTERS = ["all", "enabled", "disabled"] as const;
+type StatusFilter = (typeof STATUS_FILTERS)[number];
 
 // The tier label keys under routing.complexityUi, in tier order.
 const TIER_LABEL_KEYS = { SIMPLE: "tierSimple", MEDIUM: "tierMedium", COMPLEX: "tierComplex" } as const satisfies Record<
@@ -153,38 +170,52 @@ function RoutesTo({ router }: { router: ModelRouter }) {
 	);
 }
 
-interface RoutersTableProps {
-	// What each router took over the chosen period, read once by the page, with the state of that read.
-	traffic: RouterTrafficRead;
-	// That period, and what the picker needs to change it.
-	trafficFilter: TrafficFilter;
-	onOpenRouter: (id: string) => void;
-	onCreate: () => void;
-}
-
 // RoutersTable is the Routers section's list: each router with what it
 // classifies with, where it sends requests, where it takes them (scope and
 // priority), how many it took over the chosen period, and whether it is on,
-// with the same row actions as routing rules.
+// with the same row actions as routing rules. It is paged, searched and
+// filtered by status on the server, and leaves out the classifier keywords it
+// does not show.
 export function RoutersTable({ traffic, trafficFilter, onOpenRouter, onCreate }: RoutersTableProps) {
 	const { t } = useTranslation("models", { keyPrefix: "routing.modelRouters" });
 	const { t: tcpx } = useTranslation("models", { keyPrefix: "routing.complexityUi" });
 	const { t: trouting } = useTranslation("models", { keyPrefix: "routing" });
 	const { t: tc } = useTranslation("common");
+	const { t: tm } = useTranslation("models");
 	const canCreate = useRbac(RbacResource.Routers, RbacOperation.Create);
 	const canUpdate = useRbac(RbacResource.Routers, RbacOperation.Update);
 	const canDelete = useRbac(RbacResource.Routers, RbacOperation.Delete);
-	const { data, isLoading, error, refetch } = useGetModelRoutersQuery();
+	// Kept in the URL, as the projects list keeps its search.
+	const [search, setSearch] = useQueryState("search", parseAsString.withDefault(""));
+	const [status, setStatus] = useQueryState("status", parseAsStringEnum<StatusFilter>([...STATUS_FILTERS]).withDefault("all"));
+	const debouncedSearch = useDebouncedValue(search.trim(), 300);
+	const [offset, setOffset] = useState(0);
+	// A new search or status starts from the first page.
+	useEffect(() => {
+		setOffset(0);
+	}, [debouncedSearch, status]);
+	const { data, isLoading, error, refetch } = useGetModelRoutersQuery({
+		limit: PAGE_SIZE,
+		offset,
+		search: debouncedSearch || undefined,
+		enabled: status === "all" ? undefined : status === "enabled",
+		include_keywords: false,
+	});
+	const filtered = debouncedSearch !== "" || status !== "all";
 	const [deleteRouter, { isLoading: isDeleting }] = useDeleteModelRouterMutation();
 	// Held by id, so the sheet always compares against the router as last read.
 	const [editingId, setEditingId] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<ModelRouter | null>(null);
 	const routers = data?.routers ?? [];
+	const totalCount = data?.total_count ?? 0;
 	const editing = editingId ? routers.find((router) => router.id === editingId) : undefined;
-	// Kept in the URL, as the projects list keeps its search.
-	const [search, setSearch] = useQueryState("search", parseAsString.withDefault(""));
-	const shown = useMemo(() => (data?.routers ?? []).filter((router) => matchesRouterSearch(router, search)), [data, search]);
 	const entity = tc("entities.modelRouters");
+
+	// Snap back to the last page when the list shrinks past this one (the last router on it deleted).
+	useEffect(() => {
+		if (!data || offset < totalCount) return;
+		setOffset(totalCount === 0 ? 0 : Math.floor((totalCount - 1) / PAGE_SIZE) * PAGE_SIZE);
+	}, [data, totalCount, offset]);
 
 	const confirmDelete = () => {
 		if (!deleting) return;
@@ -220,6 +251,16 @@ export function RoutersTable({ traffic, trafficFilter, onOpenRouter, onCreate }:
 						data-testid="model-routers-search-input"
 					/>
 				</div>
+				<Select value={status} onValueChange={(value) => void setStatus(value === "all" ? null : (value as StatusFilter))}>
+					<SelectTrigger className="w-[150px]" aria-label={t("statusFilterAria")} data-testid="model-routers-status-filter">
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent className="shadow-none">
+						<SelectItem value="all">{t("statusAll")}</SelectItem>
+						<SelectItem value="enabled">{t("statusEnabled")}</SelectItem>
+						<SelectItem value="disabled">{t("statusDisabled")}</SelectItem>
+					</SelectContent>
+				</Select>
 				<div className="flex items-center gap-2 sm:ml-auto">
 					<TrafficPeriodPicker filter={trafficFilter} testId="model-routers-filter-daterange" />
 					{/* The label is hidden below sm, so the name is carried on the control itself. */}
@@ -261,21 +302,21 @@ export function RoutersTable({ traffic, trafficFilter, onOpenRouter, onCreate }:
 									<div className="bg-muted h-2 w-32 animate-pulse rounded" />
 								</TableCell>
 							</TableRow>
-						) : routers.length === 0 ? (
+						) : routers.length === 0 && !filtered ? (
 							<TableRow>
 								<TableCell colSpan={8} className="h-24 text-center" data-testid="model-routers-empty">
 									<p className="text-sm font-medium">{t("emptyTitle")}</p>
 									<p className="text-muted-foreground text-sm">{t("emptyDescription")}</p>
 								</TableCell>
 							</TableRow>
-						) : shown.length === 0 ? (
+						) : routers.length === 0 ? (
 							<TableRow>
 								<TableCell colSpan={8} className="text-muted-foreground h-24 text-center text-sm" data-testid="model-routers-no-match">
 									{tc("noMatchingEntities", { entity })}
 								</TableCell>
 							</TableRow>
 						) : (
-							shown.map((router) => {
+							routers.map((router) => {
 								const classifier = classifierSummary(router, tcpx);
 								const requests = routerRequests(traffic.byRouter, router.id);
 								return (
@@ -348,6 +389,45 @@ export function RoutersTable({ traffic, trafficFilter, onOpenRouter, onCreate }:
 					</TableBody>
 				</Table>
 			</div>
+
+			{totalCount > 0 && (
+				<div className="flex shrink-0 items-center justify-between text-xs" data-testid="model-routers-pagination">
+					<div className="text-muted-foreground flex items-center gap-2">
+						{tm("virtualKeys.rangeOf", {
+							from: (offset + 1).toLocaleString(getLocale()),
+							to: Math.min(offset + PAGE_SIZE, totalCount).toLocaleString(getLocale()),
+							total: totalCount.toLocaleString(getLocale()),
+						})}
+					</div>
+					<div className="flex items-center gap-2">
+						<Button
+							variant="ghost"
+							size="sm"
+							onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+							disabled={offset === 0}
+							data-testid="model-routers-pagination-prev-btn"
+							aria-label={tm("virtualKeys.previousPage")}
+						>
+							<ChevronLeft className="size-3" />
+						</Button>
+						<div className="flex items-center gap-1">
+							<span>{tm("virtualKeys.page")}</span>
+							<span>{Math.floor(offset / PAGE_SIZE) + 1}</span>
+							<span>{tm("virtualKeys.pageOf", { total: Math.ceil(totalCount / PAGE_SIZE) })}</span>
+						</div>
+						<Button
+							variant="ghost"
+							size="sm"
+							onClick={() => setOffset(offset + PAGE_SIZE)}
+							disabled={offset + PAGE_SIZE >= totalCount}
+							data-testid="model-routers-pagination-next-btn"
+							aria-label={tm("virtualKeys.nextPage")}
+						>
+							<ChevronRight className="size-3" />
+						</Button>
+					</div>
+				</div>
+			)}
 
 			{editing && <RouterSheet key={editing.id} router={editing} onClose={() => setEditingId(null)} />}
 			<DeleteConfirmDialog
