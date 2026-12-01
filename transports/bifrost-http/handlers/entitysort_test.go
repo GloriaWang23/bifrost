@@ -74,6 +74,9 @@ func TestGetCustomers_Sort(t *testing.T) {
 	ids, _, _ = listIDs(t, h.getCustomers, path, "customers", "sort_by=budget_spent&order=desc&limit=25")
 	require.Equal(t, []string{"c-b", "c-a", "c-d", "c-c"}, ids)
 
+	ids, _, _ = listIDs(t, h.getCustomers, path, "customers", "sort_by=budget_limit&order=desc&limit=25")
+	require.Equal(t, []string{"c-b", "c-a", "c-d", "c-c"}, ids, "the $100 limits (c-c's $10 plus its $90 override among them) order by amount spent")
+
 	ids, _, _ = listIDs(t, h.getCustomers, path, "customers", "sort_by=name&limit=25")
 	require.Equal(t, []string{"c-b", "c-a", "c-c", "c-d"}, ids, "names compare case-insensitively")
 

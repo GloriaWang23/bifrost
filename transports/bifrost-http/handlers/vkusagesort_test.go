@@ -99,6 +99,9 @@ func TestGetVirtualKeys_SortByBudgetUsesShownBudgets(t *testing.T) {
 	ids, _ = listVKIDsSorted(t, h, "sort_by=budget_spent&order=asc&limit=25")
 	require.Equal(t, []string{"vk-f", "vk-c", "vk-e", "vk-a", "vk-b", "vk-d"}, ids)
 
+	ids, _ = listVKIDsSorted(t, h, "sort_by=budget_limit&order=desc&limit=25")
+	require.Equal(t, []string{"vk-b", "vk-f", "vk-a", "vk-e", "vk-c", "vk-d"}, ids, "largest limit with its override, then most spent")
+
 	ids, total = listVKIDsSorted(t, h, "sort_by=budget_used&order=desc&limit=25&search=vk-a")
 	require.Equal(t, 1, total)
 	require.Equal(t, []string{"vk-a"}, ids)
