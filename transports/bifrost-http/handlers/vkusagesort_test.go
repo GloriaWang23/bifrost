@@ -76,8 +76,8 @@ func TestGetVirtualKeys_SortByBudgetUsesShownBudgets(t *testing.T) {
 		configstoreTables.TableBudget{ID: "b-f-month", MaxLimit: 1000, CurrentUsage: 7, ResetDuration: "1M"},
 	)
 
-	h.externalGovernanceBatchResolver = func(_ context.Context, _ []*configstoreTables.TableVirtualKey) (map[string]ExternalVKGovernance, error) {
-		return map[string]ExternalVKGovernance{
+	h.externalGovernanceBatchResolver = func(_ context.Context, _ []*configstoreTables.TableVirtualKey) (map[string]ExternalGovernance, error) {
+		return map[string]ExternalGovernance{
 			"vk-e": {Budgets: []configstoreTables.TableBudget{{ID: "b-profile", MaxLimit: 100, CurrentUsage: 80, ResetDuration: "1M"}}},
 		}, nil
 	}
@@ -163,8 +163,8 @@ func TestGetVirtualKeys_SortByRateLimitUsesShownRateLimit(t *testing.T) {
 	// Own tokens unused, but an access profile governs it with requests at 70%.
 	seedRateLimitSortVK(t, h, "vk-e", tokenLimit("rl-e", 0, 1000))
 
-	h.externalGovernanceBatchResolver = func(_ context.Context, _ []*configstoreTables.TableVirtualKey) (map[string]ExternalVKGovernance, error) {
-		return map[string]ExternalVKGovernance{"vk-e": {RateLimit: requestLimit("rl-profile", 70, 100)}}, nil
+	h.externalGovernanceBatchResolver = func(_ context.Context, _ []*configstoreTables.TableVirtualKey) (map[string]ExternalGovernance, error) {
+		return map[string]ExternalGovernance{"vk-e": {RateLimit: requestLimit("rl-profile", 70, 100)}}, nil
 	}
 
 	ids, total := listVKIDsSorted(t, h, "sort_by=rate_limit_used&order=desc")
