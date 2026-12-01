@@ -78,6 +78,10 @@ async function checkEntitySortHeaders(page: Page, kind: 'team' | 'customer', pre
   await expect(page.getByTestId(`${header}-rate-limit`)).toContainText('tokens')
   await expect.poll(async () => (await rowNames(page, rowId, prefix))[0]).toBe(`${prefix} c`)
 
+  expect((await pickUsageSort(page, `${header}-rate-limit`, path, 'rate_limit_token_limit', 'desc')).ok()).toBe(true)
+  await expect(page.getByTestId(`${header}-rate-limit`)).toContainText('token limit')
+  await expect.poll(async () => (await rowNames(page, rowId, prefix))[0]).toBe(`${prefix} c`)
+
   await openSortMenu(page, `${header}-rate-limit`)
   await page.getByTestId(`${header}-rate-limit-clear`).click()
   await expect(page).not.toHaveURL(/sort_by=/)

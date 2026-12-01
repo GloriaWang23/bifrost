@@ -102,6 +102,10 @@ test.describe('Virtual Keys Table', () => {
       expect((await pickUsageSort(page, 'vk-sort-rate-limit', path, 'rate_limit_tokens', 'desc')).ok()).toBe(true)
       await expect.poll(async () => (await rowNames(page, 'vk-row-', prefix))[0]).toBe(`${prefix} c`)
 
+      expect((await pickUsageSort(page, 'vk-sort-rate-limit', path, 'rate_limit_token_limit', 'desc')).ok()).toBe(true)
+      await expect(page.getByTestId('vk-sort-rate-limit')).toContainText('token limit')
+      await expect.poll(async () => (await rowNames(page, 'vk-row-', prefix))[0]).toBe(`${prefix} c`)
+
       await openSortMenu(page, 'vk-sort-rate-limit')
       await page.getByTestId('vk-sort-rate-limit-clear').click()
       await expect(page).not.toHaveURL(/sort_by=/)

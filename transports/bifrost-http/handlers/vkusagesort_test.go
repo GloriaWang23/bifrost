@@ -180,6 +180,12 @@ func TestGetVirtualKeys_SortByRateLimitUsesShownRateLimit(t *testing.T) {
 	ids, _ = listVKIDsSorted(t, h, "sort_by=rate_limit_tokens&order=desc")
 	require.Equal(t, []string{"vk-b", "vk-a", "vk-c", "vk-d", "vk-e"}, ids, "keys without a token limit go last")
 
+	ids, _ = listVKIDsSorted(t, h, "sort_by=rate_limit_token_limit&order=desc")
+	require.Equal(t, []string{"vk-b", "vk-a", "vk-c", "vk-d", "vk-e"}, ids, "largest token limit first; keys without one, vk-e's profile included, last")
+
+	ids, _ = listVKIDsSorted(t, h, "sort_by=rate_limit_request_limit&order=asc")
+	require.Equal(t, []string{"vk-c", "vk-b", "vk-e", "vk-a", "vk-d"}, ids, "equal request limits order by requests used")
+
 	ids, _ = listVKIDsSorted(t, h, "sort_by=rate_limit_requests&order=desc")
 	require.Equal(t, []string{"vk-e", "vk-b", "vk-c", "vk-a", "vk-d"}, ids, "keys without a request limit go last")
 }
