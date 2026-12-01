@@ -432,6 +432,55 @@ func (s *streamBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Bounds for draining the tail of a stream that ended on its SSE [DONE] marker; see
+// streamBody.DrainToEOF and ReleaseStreamingResponse.
+const (
+	streamDoneDrainTimeout  = 250 * time.Millisecond
+	streamDoneDrainMaxBytes = 64 << 10
+)
+
+// DrainToEOF reads what is left of the body so a stream the caller stopped reading at
+// a logical end marker (an SSE "data: [DONE]" frame) can still go back to the pool.
+// Upstreams send the terminating chunk right after [DONE], often as a separate
+// packet, so the wait is bounded by d and the read by maxBytes; anything slower or
+// larger leaves the body not fully read and CloseWithError closes the connection as
+// before. Already at EOF, it returns at once without touching the socket, so it
+// cannot block in the chunk parser on a keep-alive connection. It reports whether
+// the body is now fully read.
+func (s *streamBody) DrainToEOF(d time.Duration, maxBytes int64) bool {
+	if s.closed.Load() {
+		return false
+	}
+	s.readLock.Lock()
+	defer s.readLock.Unlock()
+	if s.fullyRead {
+		return true
+	}
+	if s.closed.Load() || d <= 0 {
+		return false
+	}
+	if err := s.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		return false
+	}
+	// Best effort: if the reset fails the body is not fully read, so the socket is
+	// closed rather than pooled.
+	defer func() { _ = s.conn.SetReadDeadline(time.Time{}) }()
+	buf := make([]byte, 512)
+	var read int64
+	for read <= maxBytes {
+		n, err := s.reader.Read(buf)
+		read += int64(n)
+		if errors.Is(err, io.EOF) {
+			s.fullyRead = true
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
+	return false
+}
+
 // CloseWithError implements fasthttp.ReadCloserWithError. A non-nil err, a read
 // still in flight, or a body that was not read to EOF all mean the connection
 // cannot be reused: it is closed rather than returned to the pool. Idempotent.

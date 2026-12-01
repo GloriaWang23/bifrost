@@ -4893,6 +4893,15 @@ func ReleaseStreamingResponse(ctx *schemas.BifrostContext, resp *fasthttp.Respon
 		if _, err := io.Copy(io.Discard, bodyStream); err != nil {
 			getLogger().Warn("failed to drain streaming response body before release (may cause stale connection reuse): %v", err)
 		}
+	} else if drainer, ok := bodyStream.(interface {
+		DrainToEOF(time.Duration, int64) bool
+	}); ok {
+		// The read loop stopped on a logical end (the SSE [DONE] marker), which is
+		// usually before the chunked body's terminating chunk. Read that short tail
+		// with a tight bound so the connection can be pooled; without it every
+		// streamed request closed its upstream connection and the next one paid a
+		// fresh TCP and TLS handshake. A body already at EOF returns immediately.
+		drainer.DrainToEOF(streamDoneDrainTimeout, streamDoneDrainMaxBytes)
 	}
 	// Close the body-stream wrapper exactly once HERE and detach it from resp
 	// (CloseBodyStream sets resp.bodyStream = nil). fasthttp's streaming close
