@@ -1749,10 +1749,19 @@ func mapBifrostServiceTierToGemini(tier schemas.BifrostServiceTier) ServiceTier 
 	}
 }
 
+// marshalGeminiToolParameters marshals tool parameters, bounding recursive maps for Vertex.
+func marshalGeminiToolParameters(params *schemas.ToolFunctionParameters, flattenRoot, vertex bool) (json.RawMessage, error) {
+	raw, err := providerUtils.MarshalSorted(schemas.FlattenRootCompositionIf(params, flattenRoot && params.Properties.Len() == 0))
+	if err != nil || !vertex {
+		return raw, err
+	}
+	return schemas.BoundRecursiveToolSchemaMaps(raw), nil
+}
+
 // convertBifrostToolsToGemini converts Bifrost tools to Gemini format. flattenRoot merges a
 // root oneOf/anyOf/allOf that carries every parameter for models that cannot read one in
 // every function-calling mode; a schema with root properties is sent as declared.
-func convertBifrostToolsToGemini(bifrostTools []schemas.ChatTool, flattenRoot bool) ([]Tool, error) {
+func convertBifrostToolsToGemini(bifrostTools []schemas.ChatTool, flattenRoot, vertex bool) ([]Tool, error) {
 	geminiTool := Tool{}
 
 	for _, tool := range bifrostTools {
@@ -1764,11 +1773,11 @@ func convertBifrostToolsToGemini(bifrostTools []schemas.ChatTool, flattenRoot bo
 				Name: tool.Function.Name,
 			}
 			if tool.Function.Parameters != nil {
-				raw, err := providerUtils.MarshalSorted(schemas.FlattenRootCompositionIf(tool.Function.Parameters, flattenRoot && tool.Function.Parameters.Properties.Len() == 0))
+				raw, err := marshalGeminiToolParameters(tool.Function.Parameters, flattenRoot, vertex)
 				if err != nil {
 					return nil, fmt.Errorf("marshal tool %q parameters: %w", tool.Function.Name, err)
 				}
-				fd.ParametersJSONSchema = json.RawMessage(raw)
+				fd.ParametersJSONSchema = raw
 			}
 			if tool.Function.Description != nil {
 				fd.Description = *tool.Function.Description
