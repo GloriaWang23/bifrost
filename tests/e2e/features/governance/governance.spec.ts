@@ -1,7 +1,87 @@
-import { customersApi } from '../../core/actions/api'
+import type { APIRequestContext, Page } from '@playwright/test'
+import { customersApi, teamsApi, virtualKeysApi } from '../../core/actions/api'
 import { expect, test } from '../../core/fixtures/base.fixture'
+import { clickSortHeader, expectRowOrder, openSortMenu, pickUsageSort, rowNames } from '../../core/utils/sort-helpers'
 import { expectListLoadError } from '../../core/utils/test-helpers'
 import { createCustomerData, createTeamData } from './governance.data'
+
+/**
+ * Seeds three entities under one prefix, created in the order b, a, c: b with no limits and two
+ * virtual keys, a with a $50 budget and one key, c with a $10 budget, a token rate limit and no keys.
+ * Returns the cleanup.
+ */
+async function seedSortRows(request: APIRequestContext, kind: 'team' | 'customer', prefix: string): Promise<() => Promise<void>> {
+  const api = kind === 'team' ? teamsApi : customersApi
+  const entityIds: string[] = []
+  const keyIds: string[] = []
+  const create = async (suffix: string, limits: Record<string, unknown>) => {
+    const body = (await api.create(request, { name: `${prefix} ${suffix}`, ...limits })) as Record<string, { id: string }>
+    entityIds.push(body[kind].id)
+    return body[kind].id
+  }
+  const b = await create('b', {})
+  const a = await create('a', { budgets: [{ max_limit: 50, reset_duration: '1M' }] })
+  await create('c', {
+    budgets: [{ max_limit: 10, reset_duration: '1M' }],
+    rate_limit: { token_max_limit: 1000, token_reset_duration: '1h' },
+  })
+  for (const owner of [b, b, a]) {
+    const key = (await virtualKeysApi.create(request, { name: `${prefix} key ${keyIds.length}`, [`${kind}_id`]: owner })) as {
+      virtual_key: { id: string }
+    }
+    keyIds.push(key.virtual_key.id)
+  }
+  return async () => {
+    for (const id of keyIds) await virtualKeysApi.delete(request, id).catch(() => undefined)
+    for (const id of entityIds) await api.delete(request, id).catch(() => undefined)
+  }
+}
+
+/**
+ * Drives every sort header of a team or customer table over rows from seedSortRows, checking the order
+ * the server returns. Budget usage only grows with traffic, so the usage menus are checked for the
+ * request they send, the header tag, and rows without the limit staying last.
+ */
+async function checkEntitySortHeaders(page: Page, kind: 'team' | 'customer', prefix: string): Promise<void> {
+  const path = kind === 'team' ? '/api/governance/teams' : '/api/governance/customers'
+  const rowId = `${kind}-row-`
+  const header = `${kind}-sort`
+  const names = (...suffixes: string[]) => suffixes.map((s) => `${prefix} ${s}`)
+
+  await expectRowOrder(page, rowId, prefix, names('b', 'a', 'c'))
+
+  expect((await clickSortHeader(page, `${header}-name`, path, 'name')).ok()).toBe(true)
+  await expect(page).toHaveURL(/sort_by=name/)
+  await expectRowOrder(page, rowId, prefix, names('a', 'b', 'c'))
+  await clickSortHeader(page, `${header}-name`, path, 'name')
+  await expectRowOrder(page, rowId, prefix, names('c', 'b', 'a'))
+  await page.getByTestId(`${header}-name`).click()
+  await expect(page).not.toHaveURL(/sort_by=/)
+  await expectRowOrder(page, rowId, prefix, names('b', 'a', 'c'))
+
+  await clickSortHeader(page, `${header}-virtual-keys`, path, 'virtual_key_count')
+  await expectRowOrder(page, rowId, prefix, names('c', 'a', 'b'))
+
+  for (const direction of ['desc', 'asc'] as const) {
+    const res = await pickUsageSort(page, `${header}-budget`, path, 'budget_used', direction)
+    expect(res.ok()).toBe(true)
+    expect(new URL(res.url()).searchParams.get('order')).toBe(direction)
+    await expect(page.getByTestId(`${header}-budget`)).toContainText('% used')
+    await expect.poll(async () => (await rowNames(page, rowId, prefix)).at(-1)).toBe(`${prefix} b`)
+  }
+
+  expect((await pickUsageSort(page, `${header}-budget`, path, 'budget_limit', 'desc')).ok()).toBe(true)
+  await expect(page.getByTestId(`${header}-budget`)).toContainText('limit')
+  await expectRowOrder(page, rowId, prefix, names('a', 'c', 'b'))
+
+  expect((await pickUsageSort(page, `${header}-rate-limit`, path, 'rate_limit_tokens', 'desc')).ok()).toBe(true)
+  await expect(page.getByTestId(`${header}-rate-limit`)).toContainText('tokens')
+  await expect.poll(async () => (await rowNames(page, rowId, prefix))[0]).toBe(`${prefix} c`)
+
+  await openSortMenu(page, `${header}-rate-limit`)
+  await page.getByTestId(`${header}-rate-limit-clear`).click()
+  await expect(page).not.toHaveURL(/sort_by=/)
+}
 
 const createdTeams: string[] = []
 const createdCustomers: string[] = []
@@ -157,6 +237,17 @@ test.describe('Governance - Teams', () => {
     expect(exists).toBe(false)
   })
 
+  test('sorts teams by name, virtual keys, budget and rate limit', async ({ page, request }) => {
+    const prefix = `E2E Team Sort ${Date.now()}`
+    const cleanup = await seedSortRows(request, 'team', prefix)
+    try {
+      await page.goto(`/workspace/governance/teams?search=${encodeURIComponent(prefix)}`)
+      await checkEntitySortHeaders(page, 'team', prefix)
+    } finally {
+      await cleanup()
+    }
+  })
+
   test('should show the load error instead of the empty state when teams fail to load', async ({ page }) => {
     await expectListLoadError(page, '/api/governance/teams', 'teams-load-error', 'team-button-read-more')
   })
@@ -186,6 +277,17 @@ test.describe('Governance - Customers', () => {
     const createVisible = await governancePage.customersCreateBtn.isVisible().catch(() => false)
     const emptyCreateVisible = await governancePage.page.getByTestId('customer-button-create').isVisible().catch(() => false)
     expect(createVisible || emptyCreateVisible).toBe(true)
+  })
+
+  test('sorts customers by name, virtual keys, budget and rate limit', async ({ page, request }) => {
+    const prefix = `E2E Customer Sort ${Date.now()}`
+    const cleanup = await seedSortRows(request, 'customer', prefix)
+    try {
+      await page.goto(`/workspace/governance/customers?search=${encodeURIComponent(prefix)}`)
+      await checkEntitySortHeaders(page, 'customer', prefix)
+    } finally {
+      await cleanup()
+    }
   })
 
   test('should show the load error instead of the empty state when customers fail to load', async ({ page }) => {

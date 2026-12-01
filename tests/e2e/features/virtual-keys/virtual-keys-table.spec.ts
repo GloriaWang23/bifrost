@@ -2,6 +2,8 @@ import { expect, test } from '../../core/fixtures/base.fixture'
 import type { VirtualKeysPage } from './pages/virtual-keys.page'
 import { createVirtualKeyData } from './virtual-keys.data'
 import { expectListLoadError } from '../../core/utils/test-helpers'
+import { virtualKeysApi } from '../../core/actions/api'
+import { clickSortHeader, expectRowOrder, openSortMenu, pickUsageSort, rowNames } from '../../core/utils/sort-helpers'
 
 async function skipIfConfigStoreMissing(virtualKeysPage: VirtualKeysPage): Promise<void> {
   const missingConfigStore = await virtualKeysPage.page
@@ -53,6 +55,59 @@ test.describe('Virtual Keys Table', () => {
       return
     }
     await expect(virtualKeysPage.emptyState).toBeVisible({ timeout: 10000 })
+  })
+
+  test('sorts by name, budget and rate limit', async ({ page, request }) => {
+    // Created b, a, c: b has no limits, a a $50 budget, c a $10 budget and a token rate limit. Budget
+    // usage only grows with traffic, so the usage menus are checked for the request they send, the
+    // header tag, and keys without the limit staying last.
+    const prefix = `E2E VK Sort ${Date.now()}`
+    const path = '/api/governance/virtual-keys'
+    const names = (...suffixes: string[]) => suffixes.map((s) => `${prefix} ${s}`)
+    const ids: string[] = []
+    try {
+      for (const [suffix, limits] of [
+        ['b', {}],
+        ['a', { budgets: [{ max_limit: 50, reset_duration: '1M' }] }],
+        ['c', { budgets: [{ max_limit: 10, reset_duration: '1M' }], rate_limit: { token_max_limit: 1000, token_reset_duration: '1h' } }],
+      ] as const) {
+        const created = (await virtualKeysApi.create(request, { name: `${prefix} ${suffix}`, is_active: true, ...limits })) as {
+          virtual_key: { id: string }
+        }
+        ids.push(created.virtual_key.id)
+      }
+      await page.goto(`/workspace/governance/virtual-keys?search=${encodeURIComponent(prefix)}`)
+      await expectRowOrder(page, 'vk-row-', prefix, names('b', 'a', 'c'))
+
+      expect((await clickSortHeader(page, 'vk-sort-name', path, 'name')).ok()).toBe(true)
+      await expectRowOrder(page, 'vk-row-', prefix, names('a', 'b', 'c'))
+      await clickSortHeader(page, 'vk-sort-name', path, 'name')
+      await expectRowOrder(page, 'vk-row-', prefix, names('c', 'b', 'a'))
+
+      for (const direction of ['desc', 'asc'] as const) {
+        const res = await pickUsageSort(page, 'vk-sort-budget', path, 'budget_used', direction)
+        expect(res.ok()).toBe(true)
+        expect(new URL(res.url()).searchParams.get('order')).toBe(direction)
+        await expect(page.getByTestId('vk-sort-budget')).toContainText('% used')
+        await expect.poll(async () => (await rowNames(page, 'vk-row-', prefix)).at(-1)).toBe(`${prefix} b`)
+      }
+
+      expect((await pickUsageSort(page, 'vk-sort-budget', path, 'budget_spent', 'desc')).ok()).toBe(true)
+      await expect(page.getByTestId('vk-sort-budget')).toContainText('spent')
+
+      expect((await pickUsageSort(page, 'vk-sort-budget', path, 'budget_limit', 'desc')).ok()).toBe(true)
+      await expect(page.getByTestId('vk-sort-budget')).toContainText('limit')
+      await expectRowOrder(page, 'vk-row-', prefix, names('a', 'c', 'b'))
+
+      expect((await pickUsageSort(page, 'vk-sort-rate-limit', path, 'rate_limit_tokens', 'desc')).ok()).toBe(true)
+      await expect.poll(async () => (await rowNames(page, 'vk-row-', prefix))[0]).toBe(`${prefix} c`)
+
+      await openSortMenu(page, 'vk-sort-rate-limit')
+      await page.getByTestId('vk-sort-rate-limit-clear').click()
+      await expect(page).not.toHaveURL(/sort_by=/)
+    } finally {
+      for (const id of ids) await virtualKeysApi.delete(request, id).catch(() => undefined)
+    }
   })
 
   test('should show the load error instead of the empty state when virtual keys fail to load', async ({ page }) => {
