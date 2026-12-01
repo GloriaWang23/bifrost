@@ -365031,6 +365031,294 @@
           }
         }
       ]
+    },
+    {
+      "name": "390. Vertex recursive tool schemas (vertex-recursive-tool-schema)",
+      "description": "Vertex rejects a recursive $ref through anyOf and additionalProperties. Responses sends a finite schema while retaining the map-shaped filter.",
+      "item": [
+        {
+          "name": "vertex/gemini-4-argon /v1/responses unary - vertex-recursive-tool-schema",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var text = pm.response.text();",
+                  "pm.test('Vertex accepts the finite tool schema', function () {",
+                  "  pm.expect(pm.response.code, text).to.equal(200);",
+                  "  pm.expect(text).not.to.include('ref loops');",
+                  "});",
+                  "pm.test('Vertex calls the tool with the map filter', function () {",
+                  "  var call = pm.response.json().output.find(function (item) { return item.type === 'function_call'; });",
+                  "  pm.expect(call, text).to.be.an('object');",
+                  "  pm.expect(call.name).to.equal('search_records');",
+                  "  pm.expect(JSON.parse(call.arguments).filter).to.eql({status:'open'});",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"vertex/gemini-4-argon\",\n  \"input\": \"Call search_records with filter {\\\"status\\\":\\\"open\\\"}.\",\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"name\": \"search_records\",\n      \"parameters\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"filter\"\n        ],\n        \"properties\": {\n          \"filter\": {\n            \"$ref\": \"#/$defs/Filter\"\n          }\n        },\n        \"$defs\": {\n          \"Filter\": {\n            \"anyOf\": [\n              {\n                \"type\": \"string\"\n              },\n              {\n                \"type\": \"object\",\n                \"additionalProperties\": {\n                  \"$ref\": \"#/$defs/Filter\"\n                }\n              }\n            ]\n          }\n        }\n      }\n    }\n  ],\n  \"tool_choice\": {\n    \"type\": \"function\",\n    \"name\": \"search_records\"\n  },\n  \"stream\": false\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            }
+          }
+        },
+        {
+          "name": "vertex/gemini-4-argon /v1/chat/completions unary - vertex-recursive-tool-schema",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var text = pm.response.text();",
+                  "pm.test('Vertex accepts the finite tool schema', function () {",
+                  "  pm.expect(pm.response.code, text).to.equal(200);",
+                  "  pm.expect(text).not.to.include('ref loops');",
+                  "});",
+                  "pm.test('Vertex calls the tool with the map filter', function () {",
+                  "  var calls = pm.response.json().choices[0].message.tool_calls;",
+                  "  pm.expect(calls, text).to.be.an('array').that.is.not.empty;",
+                  "  pm.expect(calls[0].function.name).to.equal('search_records');",
+                  "  pm.expect(JSON.parse(calls[0].function.arguments).filter).to.eql({status:'open'});",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"vertex/gemini-4-argon\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Call search_records with filter {\\\"status\\\":\\\"open\\\"}.\"\n    }\n  ],\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"function\": {\n        \"name\": \"search_records\",\n        \"parameters\": {\n          \"type\": \"object\",\n          \"required\": [\n            \"filter\"\n          ],\n          \"properties\": {\n            \"filter\": {\n              \"$ref\": \"#/$defs/Filter\"\n            }\n          },\n          \"$defs\": {\n            \"Filter\": {\n              \"anyOf\": [\n                {\n                  \"type\": \"string\"\n                },\n                {\n                  \"type\": \"object\",\n                  \"additionalProperties\": {\n                    \"$ref\": \"#/$defs/Filter\"\n                  }\n                }\n              ]\n            }\n          }\n        }\n      }\n    }\n  ],\n  \"tool_choice\": {\n    \"type\": \"function\",\n    \"function\": {\n      \"name\": \"search_records\"\n    }\n  },\n  \"stream\": false\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/chat/completions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "chat",
+                "completions"
+              ]
+            }
+          }
+        },
+        {
+          "name": "vertex/gemini-4-argon /openai/v1/responses streaming - vertex-recursive-tool-schema",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var text = pm.response.text();",
+                  "pm.test('Vertex accepts the finite tool schema', function () {",
+                  "  pm.expect(pm.response.code, text).to.equal(200);",
+                  "  pm.expect(text).not.to.include('ref loops');",
+                  "});",
+                  "pm.test('Vertex calls the tool with the map filter', function () {",
+                  "  var items = text.split(/\\r?\\n/).filter(function (line) { return line.indexOf('data: {') === 0; }).map(function (line) { return JSON.parse(line.slice(6)); });",
+                  "  pm.expect(items.some(function (event) { return event.type === 'response.completed'; }), text).to.equal(true);",
+                  "  var done = items.find(function (event) { return event.type === 'response.output_item.done' && event.item.type === 'function_call'; });",
+                  "  pm.expect(done, text).to.be.an('object');",
+                  "  var call = done.item;",
+                  "  pm.expect(call.name).to.equal('search_records');",
+                  "  pm.expect(JSON.parse(call.arguments).filter).to.eql({status:'open'});",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"vertex/gemini-4-argon\",\n  \"input\": \"Call search_records with filter {\\\"status\\\":\\\"open\\\"}.\",\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"name\": \"search_records\",\n      \"parameters\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"filter\"\n        ],\n        \"properties\": {\n          \"filter\": {\n            \"$ref\": \"#/$defs/Filter\"\n          }\n        },\n        \"$defs\": {\n          \"Filter\": {\n            \"anyOf\": [\n              {\n                \"type\": \"string\"\n              },\n              {\n                \"type\": \"object\",\n                \"additionalProperties\": {\n                  \"$ref\": \"#/$defs/Filter\"\n                }\n              }\n            ]\n          }\n        }\n      }\n    }\n  ],\n  \"tool_choice\": {\n    \"type\": \"function\",\n    \"name\": \"search_records\"\n  },\n  \"stream\": true\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "391. Vertex interrupted reasoning retry (vertex-reasoning-retry)",
+      "item": [
+        {
+          "name": "vertex/gemini-4-carbon /openai/v1/responses resumes after orphaned reasoning - vertex-reasoning-retry",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var text = pm.response.text();",
+                  "pm.test('Vertex accepts the replay and finishes streaming', function () {",
+                  "  pm.expect(pm.response.code, text).to.equal(200);",
+                  "  pm.expect(text).to.include('event: response.completed');",
+                  "  pm.expect(text).to.include('event: response.output_text.delta');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"vertex/gemini-4-carbon\",\n  \"stream\": true,\n  \"input\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply with the word ready.\"\n    },\n    {\n      \"type\": \"reasoning\",\n      \"id\": \"rs_retry\",\n      \"summary\": [\n        {\n          \"type\": \"summary_text\",\n          \"text\": \"Prepare the reply.\"\n        }\n      ]\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/openai/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "openai",
+                "v1",
+                "responses"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "392. Replay Claude history on OpenAI (claude-history-long-id)",
+      "item": [
+        {
+          "name": "openai/gpt-5-mini unary /v1/responses - claude-history-long-id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var text = pm.response.text();",
+                  "pm.test('OpenAI accepts Claude history and retains its content', function () {",
+                  "  pm.expect(pm.response.code, text).to.equal(200);",
+                  "  pm.expect(text.toLowerCase()).to.include('sapphire');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"openai/gpt-5-mini\",\n  \"input\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Remember this word: sapphire.\"\n    },\n    {\n      \"type\": \"message\",\n      \"id\": \"msg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_item_0\",\n      \"role\": \"assistant\",\n      \"content\": [\n        {\n          \"type\": \"output_text\",\n          \"text\": \"I will remember sapphire.\"\n        }\n      ]\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply with only the remembered word.\"\n    }\n  ],\n  \"stream\": false\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            }
+          }
+        },
+        {
+          "name": "openai/gpt-5-mini streaming /v1/responses - claude-history-long-id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "var text = pm.response.text();",
+                  "pm.test('OpenAI accepts Claude history and retains its content', function () {",
+                  "  pm.expect(pm.response.code, text).to.equal(200);",
+                  "  pm.expect(text.toLowerCase()).to.include('sapphire');",
+                  "  pm.expect(text).to.include('event: response.completed');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"openai/gpt-5-mini\",\n  \"input\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Remember this word: sapphire.\"\n    },\n    {\n      \"type\": \"message\",\n      \"id\": \"msg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_item_0\",\n      \"role\": \"assistant\",\n      \"content\": [\n        {\n          \"type\": \"output_text\",\n          \"text\": \"I will remember sapphire.\"\n        }\n      ]\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply with only the remembered word.\"\n    }\n  ],\n  \"stream\": true\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }
